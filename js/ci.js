@@ -232,7 +232,14 @@
     }
     return runs;
   };
-  function record(real, run) { run.id = 18800000000 + real.gh.runs.length * 7 + 3; run.tick = real.tick; real.gh.runs.push(run); if (real.gh.runs.length > 60) real.gh.runs.splice(0, real.gh.runs.length - 60); return run; }
+  function record(real, run) {
+    real.gh.n = (real.gh.n || real.gh.runs.length) + 1;
+    run.id = 18800000000 + real.gh.n * 7 + 3; run.tick = real.tick;
+    for (const j of run.jobs) for (const st of j.steps) if (st.log && st.log.length > 2500) st.log = st.log.slice(0, 600) + "\n…\n" + st.log.slice(-1800);
+    real.gh.runs.push(run);
+    if (real.gh.runs.length > 20) real.gh.runs.splice(0, real.gh.runs.length - 20);
+    return run;
+  }
   function runWorkflow(real, wf, file, event, branch, sha, extra, depth) {
     const run = { name: wf.name || file.split("/").pop(), file, event, branch, sha, title: (real.git.commits[sha].msg || "").split("\n")[0], jobs: [], pr: extra.pr ? extra.pr.number : null, actor: real.git.commits[sha].author === "github-actions[bot]" ? "listly-deploy-bot" : "dev", annotations: [] };
     const order = []; const jobs = wf.jobs; const seen = new Set();
