@@ -232,6 +232,7 @@
       if (s.history.length > 300) s.history.splice(0, s.history.length - 300);
       r = execLine(s, line);
     }
+    if (String(line).trim()) s.last = { cmd: String(line).slice(0, 300), out: String(r.out || "").replace(/\x1b[gr0]/g, "").slice(-2500), code: r.code || 0 };
     for (const h of OD.after) { try { h(s); } catch (e) { /* keep the terminal alive */ console.error(e); } }
     if (s.pending) r.prompt = s.pending.prompt;
     return r;

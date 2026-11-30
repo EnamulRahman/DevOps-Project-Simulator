@@ -27,9 +27,14 @@ Every ticket has, in the 🧭 Guide on the right:
 
 - **🧒 Explain it like I'm 12**: an everyday analogy first.
 - **🎯 Your mission** and **⏱ a time estimate**.
-- **🧭 Steps** you can tick off, **📚 words you'll meet**, **⚠️ traps** people fall into.
+- **🧭 Steps** written as guiding questions (they point you in the right direction, they don't hand you commands), **📚 words you'll meet**, and **⚠️ watch out for** (symptoms, not fixes).
 - **💡 Three hints** (nudge → closer → almost there), revealed one at a time.
-- **🏁 The final answer**, with ▶ buttons to run each command and *Put in file* buttons for each file.
+- **🏁 The final answer**, hidden behind a button, for when you're truly stuck.
+
+**💬 Ask Maya**, your supervisor, is a chat panel (top bar). She coaches with questions instead of answers:
+
+- **Built-in coach** (free, offline): reads your last command's output and explains ~40 common errors in plain words, explains terms ("what's a PVC?"), gives the next nudge for whichever "Done when" check is still open ("I'm stuck"), and hands out hints on request.
+- **AI mode** (optional): paste your own Anthropic API key in ⚙️ and Maya becomes a real conversation powered by Claude. She sees the ticket, your checks, your last command and output, and the open file, and is instructed not to write your solution for you. The key stays in that browser (it isn't synced) and is sent only to `api.anthropic.com`; usage is billed to your account.
 
 The left panel shows a live **✅ Done when** checklist that ticks itself as you work. After you resolve a ticket you get a senior's debrief, a **🎤 one-line interview story** (collected under *Stories*) and a **🧑‍🤝‍🧑 team habit** (standups, PR descriptions, incident notes), useful prep for a team-based production simulation.
 
@@ -74,6 +79,7 @@ node test/engine.test.js      # every ticket starts unsolved and its reference s
 node test/wrong.test.js       # tempting-but-wrong fixes are rejected
 node test/ui.test.js          # plays all 19 tickets through the real UI (Playwright; serve the folder on :8765 first)
 node test/sync.test.js        # two browsers sync progress and work both ways (serve on :8765 first)
+node test/coach.test.js       # the built-in coach explains and nudges without leaking solutions
 ```
 
 ## Project layout
@@ -91,7 +97,8 @@ js/k8s.js           Kubernetes objects and controllers, kubectl, helm, argocd, i
 js/git.js           git and the gh CLI, pull requests, branch protection
 js/ci.js            GitHub Actions runner
 js/ref.js           reference answers (Dockerfile, Terraform, workflows, Helm chart, ArgoCD app)
-js/tickets.js       the Listly story: tickets, briefings, hints, graders, debriefs, interview lines
+js/tickets.js       the Listly story: tickets, briefings, hints, nudges, graders, debriefs, interview lines
+js/coach.js         Ask Maya: built-in coach (errors, words, nudges) and optional AI mode
 js/game.js          UI: landing, desk, VS Code mock, preview, terminal, grading, saving, sync
 vendor/             js-yaml and qrcode-generator (MIT)
 ```
