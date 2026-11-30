@@ -104,7 +104,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
       <header class="top">
         <div class="logo"><span class="logo-mark">⬢</span> Launch Desk <small class="bl">· Listly</small></div>
         <div class="me"><span class="rank">${esc(OD.RANKS[r].title)}</span><div class="xpbar" title="${xp()} / ${totalXp} XP"><div style="width:${pct}%"></div></div><span class="xpn">${xp()} XP</span></div>
-        <div class="acts"><button class="btn sm" id="sync" title="Continue on another device">☁️ <span class="bl">Sync</span></button><button class="btn sm" id="stories" title="Your interview stories">🎤 <span class="bl">Stories</span></button><button class="btn sm" id="binder" title="Cheat sheet">📒 <span class="bl">Binder</span></button><button class="btn sm ghost" id="menu" title="Start page">⌂</button></div>
+        <div class="acts"><button class="btn sm ask" id="ask" title="Ask your supervisor">💬 <span class="bl">Ask Maya</span></button><button class="btn sm" id="sync" title="Continue on another device">☁️ <span class="bl">Sync</span></button><button class="btn sm" id="stories" title="Your interview stories">🎤 <span class="bl">Stories</span></button><button class="btn sm" id="binder" title="Cheat sheet">📒 <span class="bl">Binder</span></button><button class="btn sm ghost" id="menu" title="Start page">⌂</button></div>
       </header>
       <nav class="tabs" role="tablist">${[["task", "📋 Task"], ["code", "🧑‍💻 Code"], ["term", "⌨️ Terminal"], ["guide", "🧭 Guide"]].map(([k, l]) => `<button role="tab" data-p="${k}" class="${pane === k ? "on" : ""}">${l}</button>`).join("")}</nav>
       <div class="grid" data-pane="${pane}">
@@ -126,12 +126,14 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
         </main>
         <aside class="guide" id="guide"></aside>
       </div>
+      <aside id="chat" class="chat" hidden></aside>
       <div id="modal" class="modal" hidden></div>`;
     $$(".tabs button").forEach((b) => (b.onclick = () => setPane(b.dataset.p)));
     $("#menu").onclick = () => { P.started = false; save(); render(); };
     $("#sync").onclick = syncSheet;
     $("#binder").onclick = binder;
     $("#stories").onclick = stories;
+    $("#ask").onclick = () => { const c = $("#chat"); c.hidden = !c.hidden; if (!c.hidden) chat(); };
     $("#reset").onclick = () => { if (!confirm(`Reset ${cur.id}? Your files and terminal for this ticket go back to the start.`)) return; delete worlds[cur.id]; delete savedRaw[cur.id]; ls.del(WKEY(cur.id)); render(); flash("Ticket reset. Fresh start! 🌱"); };
     $("#tclear").onclick = () => { W.lines.length = 0; paintTerm(); };
     taskPanel(); guidePanel(); explorer(); editorTabs(); terminal();
@@ -184,7 +186,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
       <details class="rb sop" open><summary>🧭 Steps <small>(tick them off)</small></summary><ol>${b.steps.map((x, i) => `<li class="${steps[i] ? "ticked" : ""}"><label><input type="checkbox" data-i="${i}" ${steps[i] ? "checked" : ""}><span>${x}</span></label></li>`).join("")}</ol></details>
       <details class="rb"><summary>🤔 Why this matters</summary><p>${b.why}</p></details>
       <details class="rb words"><summary>📚 Words you'll meet</summary><dl>${b.words.map(([w, d]) => `<dt>${esc(w)}</dt><dd>${d}</dd>`).join("")}</dl></details>
-      ${b.traps && b.traps.length ? `<details class="rb traps"><summary>⚠️ Traps people fall into</summary><ul>${b.traps.map((x) => `<li>${x}</li>`).join("")}</ul></details>` : ""}
+      ${b.traps && b.traps.length ? `<details class="rb traps"><summary>⚠️ Watch out for</summary><ul>${b.traps.map((x) => `<li>${x}</li>`).join("")}</ul></details>` : ""}
       <div class="rb hints"><h3>💡 Hints <small>(free, one at a time)</small></h3>${t.hints.slice(0, nh).map((h, i) => `<p class="hint"><b>${["Nudge", "Closer", "Almost there"][i]}:</b> <span>${esc(h)}</span></p>`).join("")}${nh < t.hints.length ? `<button class="btn sm" id="hintb">Show ${["a nudge", "a closer hint", "the last hint"][nh]}</button>` : ""}</div>
       <div class="rb answer"><h3>🏁 Final answer</h3>${shown ? answerHtml(t, s) : `<p class="dim">Stuck, or want to check your work? The full solution, step by step. (Try the hints first: you learn more by getting it slightly wrong.)</p><button class="btn sm" id="ansb">Reveal the final answer</button>`}</div>`;
     $$("#guide .sop input").forEach((c) => (c.onchange = () => { const a = P.steps[t.id] = P.steps[t.id] || []; a[c.dataset.i] = c.checked; c.closest("li").classList.toggle("ticked", c.checked); save(); }));
@@ -405,6 +407,45 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
       <div class="row">${next ? `<button class="btn primary" id="nx">Next: ${next.id} →</button>` : `<p><b>You shipped the whole project${P.name ? `, ${esc(P.name)}` : ""}.</b> 🏆 From laptop to EKS and back. Reset any ticket to practise it again.</p>`}<button class="btn ghost" id="cl">Stay here</button></div></div>`;
     $("#cl").onclick = () => { m.hidden = true; render(); };
     const nx = $("#nx"); if (nx) nx.onclick = () => { P.current = next.id; save(); m.hidden = true; render(); };
+  }
+
+  // ------------------------------------------------------------------ Ask Maya (supervisor chat)
+  const AI_KEY = "launchdesk.ai";
+  const aiCfg = () => { try { return JSON.parse(ls.get(AI_KEY) || "{}"); } catch { return {}; } };
+  const md = (t) => esc(t).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/\*([^*\n]+)\*/g, "<i>$1</i>").replace(/\n/g, "<br>");
+  let chatBusy = false, chatSettings = false;
+  function chat() {
+    const W = world(cur), el = $("#chat"); if (!el) return;
+    W.chat = W.chat || []; W.coachMem = W.coachMem || {};
+    const ai = aiCfg(), m = person("maya");
+    if (!W.chat.length) W.chat.push({ who: "maya", text: `Hey${P.name ? " " + P.name : ""} 👋 I'm Maya, your supervisor. I won't hand you answers, but I'll point you in the right direction.\n\nTry: *"I'm stuck"*, *"what does this error mean?"*, *"what's a PVC?"* or *"hint"*.` });
+    el.innerHTML = `<div class="ch-h"><span class="av">${m.avatar}</span><div><b>Maya</b> <small>${ai.key ? "AI mode · your Claude API key" : "built-in coach"}</small></div><span class="sp"></span><button class="mini" id="chs" title="Settings">⚙️</button><button class="mini" id="chx" title="Close">✕</button></div>
+      ${chatSettings ? `<div class="ch-set"><p><b>AI mode</b> lets Maya answer anything, using Claude. It needs <b>your own</b> Anthropic API key (console.anthropic.com → API keys). Each question costs about a cent, billed to your account. The key stays in this browser: it isn't synced and is only sent to api.anthropic.com.</p><p class="dim">Maya sees the ticket, your checks, your last command and its output, and the file you have open.</p>${ai.key ? `<p>✅ Key saved.</p><button class="btn sm ghost" id="aioff">Remove key (back to built-in coach)</button>` : `<div class="cp"><input id="aikey" type="password" placeholder="sk-ant-…" autocomplete="off" aria-label="Anthropic API key"><button class="btn sm primary" id="aion">Save</button></div>`}</div>` : ""}
+      <div class="ch-log" id="chlog">${W.chat.map((x) => `<div class="cm ${x.who}">${x.who === "maya" ? md(x.text) : esc(x.text)}</div>`).join("")}${chatBusy ? `<div class="cm maya typing">Maya is typing…</div>` : ""}</div>
+      <div class="ch-chips">${["I'm stuck", "What does this error mean?", "Give me a hint", "How am I doing?"].map((c) => `<button class="chip2" data-q="${esc(c)}">${esc(c)}</button>`).join("")}</div>
+      <form class="ch-in" id="chf"><input id="chq" placeholder="Ask Maya…" autocomplete="off" aria-label="Ask Maya"><button class="btn sm primary">Send</button></form>`;
+    const log = $("#chlog"); log.scrollTop = log.scrollHeight;
+    $("#chx").onclick = () => { el.hidden = true; };
+    $("#chs").onclick = () => { chatSettings = !chatSettings; chat(); };
+    const on = $("#aion"); if (on) on.onclick = () => { const k = $("#aikey").value.trim(); if (!/^sk-ant-/.test(k)) return flash("That doesn't look like an Anthropic API key (sk-ant-…).", true); ls.set(AI_KEY, JSON.stringify({ key: k })); chatSettings = false; chat(); flash("AI mode on."); };
+    const off = $("#aioff"); if (off) off.onclick = () => { ls.del(AI_KEY); chatSettings = false; chat(); };
+    $$(".chip2", el).forEach((b) => (b.onclick = () => ask(b.dataset.q)));
+    $("#chf").onsubmit = (e) => { e.preventDefault(); const v = $("#chq").value.trim(); if (v) ask(v); };
+    setTimeout(() => { const i = $("#chq"); if (i && isWide()) i.focus(); }, 20);
+  }
+  async function ask(q) {
+    if (chatBusy) return;
+    const t = cur, W = world(t), ai = aiCfg();
+    W.chat.push({ who: "me", text: q });
+    if (!ai.key) { W.chat.push({ who: "maya", text: OD.coachReply(W.s, t, q, W.coachMem) }); saveWorld(t.id); chat(); return; }
+    chatBusy = true; chat();
+    const ctx = OD.coachContext(W.s, t, { file: W.active && W.active !== "preview" ? W.active : null, hints: P.hints[t.id] || 0, answer: !!P.answers[t.id] });
+    const r = await OD.coachAI(ai.key, W.chat, ctx);
+    chatBusy = false;
+    W.chat.push({ who: "maya", text: r.text || `⚠️ ${r.error}\n\n(Built-in coach:) ${OD.coachReply(W.s, t, q, W.coachMem)}` });
+    if (W.chat.length > 60) W.chat.splice(1, W.chat.length - 60);
+    saveWorld(t.id);
+    if (cur === t) chat();
   }
 
   // ------------------------------------------------------------------ binder + stories
