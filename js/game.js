@@ -183,9 +183,9 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     $("#guide").innerHTML = `
       <details class="rb eli" open><summary>🧒 Explain it like I'm 12</summary><p>${b.eli12}</p></details>
       <details class="rb" open><summary>🎯 Your mission</summary><p>${b.what}</p></details>
+      <details class="rb" open><summary>🤔 Why this matters</summary><p>${b.why}</p></details>
+      <details class="rb words" open><summary>📚 Words you'll meet</summary><dl>${b.words.map(([w, d]) => `<dt>${esc(w)}</dt><dd>${d}</dd>`).join("")}</dl></details>
       <details class="rb sop" open><summary>🧭 Steps <small>(tick them off)</small></summary><ol>${b.steps.map((x, i) => `<li class="${steps[i] ? "ticked" : ""}"><label><input type="checkbox" data-i="${i}" ${steps[i] ? "checked" : ""}><span>${x}</span></label></li>`).join("")}</ol></details>
-      <details class="rb"><summary>🤔 Why this matters</summary><p>${b.why}</p></details>
-      <details class="rb words"><summary>📚 Words you'll meet</summary><dl>${b.words.map(([w, d]) => `<dt>${esc(w)}</dt><dd>${d}</dd>`).join("")}</dl></details>
       ${b.traps && b.traps.length ? `<details class="rb traps"><summary>⚠️ Watch out for</summary><ul>${b.traps.map((x) => `<li>${x}</li>`).join("")}</ul></details>` : ""}
       <div class="rb hints"><h3>💡 Hints <small>(free, one at a time)</small></h3>${t.hints.slice(0, nh).map((h, i) => `<p class="hint"><b>${["Nudge", "Closer", "Almost there"][i]}:</b> <span>${esc(h)}</span></p>`).join("")}${nh < t.hints.length ? `<button class="btn sm" id="hintb">Show ${["a nudge", "a closer hint", "the last hint"][nh]}</button>` : ""}</div>
       <div class="rb answer"><h3>🏁 Final answer</h3>${shown ? answerHtml(t, s) : `<p class="dim">Stuck, or want to check your work? The full solution, step by step. (Try the hints first: you learn more by getting it slightly wrong.)</p><button class="btn sm" id="ansb">Reveal the final answer</button>`}</div>`;
