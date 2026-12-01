@@ -62,6 +62,8 @@ Loading always **merges**: resolved tickets are never lost, and for each ticket 
 
 Type `help` in the terminal, or open the 📒 Binder, for a cheat sheet.
 
+**Layout (desktop):** hide the left **◧ Task** and right **Guide ◨** panels from the top bar, drag the bar between the editor and the terminal (or use the arrow keys on it; double-click resets), press **▢** on either one to maximise it, and **⛶** for full screen. Your layout is remembered on that device.
+
 ## Security & privacy
 
 - **No real credentials are in this repo.** Every key, token, password and AWS account ID you see in the simulator (e.g. account `111122223333`, AWS's documentation example) is fake.
