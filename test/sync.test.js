@@ -4,7 +4,7 @@ const URL = process.env.LD_URL || "http://localhost:8765/";
 (async () => {
   const b = await chromium.launch(); let fail = 0;
   const ok = (c, m) => { console.log(c ? "✓" : "✗", m); if (!c) fail++; };
-  const device = async () => { const c = await b.newContext(); const p = await c.newPage(); const errs = []; p.on("pageerror", (e) => errs.push(e.message)); await p.goto(URL); await p.click("#start button"); await p.waitForSelector("#cmd"); return { p, errs }; };
+  const device = async () => { const c = await b.newContext(); const p = await c.newPage(); p.on("dialog", (d) => d.accept()); const errs = []; p.on("pageerror", (e) => errs.push(e.message)); await p.goto(URL); await p.click("#start button"); await p.waitForSelector("#cmd"); return { p, errs }; };
   const laptop = await device(), phone = await device();
   // laptop: solve LD-001 for real, and start LD-101 with a Dockerfile
   for (const c of ["npm ci", "npm run build", "npm start", "curl -s localhost:3000"]) { await laptop.p.fill("#cmd", c); await laptop.p.press("#cmd", "Enter"); }

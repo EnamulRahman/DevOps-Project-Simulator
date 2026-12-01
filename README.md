@@ -62,6 +62,12 @@ Loading always **merges**: resolved tickets are never lost, and for each ticket 
 
 Type `help` in the terminal, or open the 📒 Binder, for a cheat sheet.
 
+## Security & privacy
+
+- **No real credentials are in this repo.** Every key, token, password and AWS account ID you see in the simulator (e.g. account `111122223333`, AWS's documentation example) is fake.
+- **Your own tokens stay in your browser.** The optional GitHub token (Gist sync) and Anthropic API key (Ask Maya AI mode) are kept in that browser's local storage, are never put in sync links or save files, and are only sent to `api.github.com` and `api.anthropic.com`. Use a GitHub token with only the `gist` scope, and an Anthropic key with a spend limit. Don't save them on a shared computer.
+- **Sync links and save files are treated as untrusted.** Loading one asks first, and its contents are cleaned so they can't inject anything into the page. A strict Content-Security-Policy blocks scripts and connections to any other site, and the app refuses to run inside another site's frame.
+
 ## Run it
 
 Open `index.html` in a browser, or serve the folder:
