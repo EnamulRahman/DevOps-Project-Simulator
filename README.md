@@ -80,6 +80,8 @@ python3 -m http.server 8000   # then visit http://localhost:8000
 
 To host it on GitHub Pages: Settings → Pages → *Deploy from a branch* → `main` / root.
 
+When you change any CSS or JS, bump the `?v=` number on the links in `index.html`, so browsers load the new files together instead of mixing cached old ones.
+
 ## Tests
 
 ```bash

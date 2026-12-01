@@ -153,6 +153,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     const g = $(".grid"), w = $(".work"); if (!g || !w) return;
     g.classList.toggle("no-left", !UI.left); g.classList.toggle("no-right", !UI.right);
     w.dataset.max = UI.max; w.style.setProperty("--split", `${Math.round(UI.split * 1000) / 10}%`);
+    sizeEditor();
     const set = (id, on, label) => { const b = $(id); if (b) { b.setAttribute("aria-pressed", String(on)); if (label) b.title = label; } };
     set("#tgL", UI.left, UI.left ? "Hide the task panel" : "Show the task panel");
     set("#tgR", UI.right, UI.right ? "Hide the guide panel" : "Show the guide panel");
@@ -160,7 +161,19 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     set("#maxTerm", UI.max === "term", UI.max === "term" ? "Restore the editor" : "Maximise the terminal (hide the editor)");
     const sp = $("#split"); if (sp) sp.setAttribute("aria-valuenow", String(Math.round(UI.split * 100)));
   }
+  // Give the editor an exact pixel height (not a percentage), so its bottom always sits right on top of
+  // the divider and terminal in every browser, and follow window/panel size changes.
+  function sizeEditor() {
+    const w = $(".work"), v = $("#vscode"); if (!w || !v) return;
+    if (!isWide() || UI.max) { v.style.flex = ""; v.style.height = ""; return; }
+    const sp = $("#split"), total = w.clientHeight - (sp ? sp.offsetHeight : 0);
+    const px = Math.max(120, Math.min(total - 90, Math.round(total * UI.split)));
+    v.style.flex = "0 0 auto"; v.style.height = `${px}px`;
+  }
+  let editorObserver = null;
   function layoutControls() {
+    if (editorObserver) editorObserver.disconnect();
+    if (typeof ResizeObserver === "function") { editorObserver = new ResizeObserver(() => sizeEditor()); editorObserver.observe($(".work")); }
     $("#tgL").onclick = () => { UI.left = !UI.left; saveUI(); applyLayout(); };
     $("#tgR").onclick = () => { UI.right = !UI.right; saveUI(); applyLayout(); };
     $("#maxCode").onclick = () => { UI.max = UI.max === "code" ? "" : "code"; saveUI(); applyLayout(); };
@@ -176,8 +189,8 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     const setSplit = (v) => { UI.split = Math.min(0.85, Math.max(0.15, v)); applyLayout(); };
     sp.onpointerdown = (e) => {
       e.preventDefault(); sp.setPointerCapture(e.pointerId); sp.classList.add("drag"); document.body.classList.add("resizing");
-      const r = work.getBoundingClientRect();
-      sp.onpointermove = (ev) => setSplit((ev.clientY - r.top) / r.height);
+      const r = work.getBoundingClientRect(), total = r.height - sp.offsetHeight;
+      sp.onpointermove = (ev) => setSplit((ev.clientY - r.top - sp.offsetHeight / 2) / total);
       sp.onpointerup = sp.onpointercancel = () => { sp.onpointermove = null; sp.classList.remove("drag"); document.body.classList.remove("resizing"); saveUI(); };
     };
     sp.ondblclick = () => { setSplit(0.58); saveUI(); };
