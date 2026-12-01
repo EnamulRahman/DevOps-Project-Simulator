@@ -320,7 +320,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
   }
   function argoUi(s) {
     const apps = OD.k8sObjs(s, "Application", "argocd").map((a) => OD.argoApp(s, a.metadata.name));
-    return `<div class="argo"><div class="argoh">🐙 Argo CD <small>v3.2.0</small></div>${apps.length ? apps.map((a) => `<div class="acard"><b>${esc(a.app.metadata.name)}</b><div>Project: ${esc(OD.get(a.app, "spec.project") || "default")}</div><div>Repo: ${esc(OD.get(a.app, "spec.source.repoURL"))}</div><div>Path: ${esc(OD.get(a.app, "spec.source.path"))}</div><div class="ast"><span class="h-${a.health}">♥ ${a.health}</span> <span class="s-${a.sync}">⟳ ${a.sync}</span></div>${a.cond ? `<p class="r">${esc(a.cond)}</p>` : ""}</div>`).join("") : `<p class="dim">No applications yet. Create one with kubectl apply -f argocd/….yaml</p>`}</div>`;
+    return `<div class="argo"><div class="argoh">🐙 Argo CD <small>v3.2.0</small></div>${apps.length ? apps.map((a) => `<div class="acard"><b>${esc(a.app.metadata.name)}</b><div>Project: ${esc(OD.get(a.app, "spec.project") || "default")}</div><div>Repo: ${esc(OD.get(a.app, "spec.source.repoURL"))}</div><div>Path: ${esc(OD.get(a.app, "spec.source.path"))}</div><div class="ast"><span class="h-${esc(a.health)}">♥ ${esc(a.health)}</span> <span class="s-${esc(a.sync)}">⟳ ${esc(a.sync)}</span></div>${a.cond ? `<p class="r">${esc(a.cond)}</p>` : ""}</div>`).join("") : `<p class="dim">No applications yet. Create one with kubectl apply -f argocd/….yaml</p>`}</div>`;
   }
 
   // ------------------------------------------------------------------ terminal
@@ -421,7 +421,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     if (!W.chat.length) W.chat.push({ who: "maya", text: `Hey${P.name ? " " + P.name : ""} 👋 I'm Maya, your supervisor. I won't hand you answers, but I'll point you in the right direction.\n\nTry: *"I'm stuck"*, *"what does this error mean?"*, *"what's a PVC?"* or *"hint"*.` });
     el.innerHTML = `<div class="ch-h"><span class="av">${m.avatar}</span><div><b>Maya</b> <small>${ai.key ? "AI mode · your Claude API key" : "built-in coach"}</small></div><span class="sp"></span><button class="mini" id="chs" title="Settings">⚙️</button><button class="mini" id="chx" title="Close">✕</button></div>
       ${chatSettings ? `<div class="ch-set"><p><b>AI mode</b> lets Maya answer anything, using Claude. It needs <b>your own</b> Anthropic API key (console.anthropic.com → API keys). Each question costs about a cent, billed to your account. The key stays in this browser: it isn't synced and is only sent to api.anthropic.com.</p><p class="dim">Maya sees the ticket, your checks, your last command and its output, and the file you have open.</p>${ai.key ? `<p>✅ Key saved.</p><button class="btn sm ghost" id="aioff">Remove key (back to built-in coach)</button>` : `<div class="cp"><input id="aikey" type="password" placeholder="sk-ant-…" autocomplete="off" aria-label="Anthropic API key"><button class="btn sm primary" id="aion">Save</button></div>`}</div>` : ""}
-      <div class="ch-log" id="chlog">${W.chat.map((x) => `<div class="cm ${x.who}">${x.who === "maya" ? md(x.text) : esc(x.text)}</div>`).join("")}${chatBusy ? `<div class="cm maya typing">Maya is typing…</div>` : ""}</div>
+      <div class="ch-log" id="chlog">${W.chat.map((x) => `<div class="cm ${x.who === "me" ? "me" : "maya"}">${x.who === "maya" ? md(x.text) : esc(x.text)}</div>`).join("")}${chatBusy ? `<div class="cm maya typing">Maya is typing…</div>` : ""}</div>
       <div class="ch-chips">${["I'm stuck", "What does this error mean?", "Give me a hint", "How am I doing?"].map((c) => `<button class="chip2" data-q="${esc(c)}">${esc(c)}</button>`).join("")}</div>
       <form class="ch-in" id="chf"><input id="chq" placeholder="Ask Maya…" autocomplete="off" aria-label="Ask Maya"><button class="btn sm primary">Send</button></form>`;
     const log = $("#chlog"); log.scrollTop = log.scrollHeight;
@@ -486,14 +486,32 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     if (!P.name && typeof p.n === "string") P.name = p.n.slice(0, 24);
     if (p.u) P.unlockAll = true;
     let worldsIn = 0;
-    for (const [id, W] of Object.entries(data.w || {})) {
-      if (!byId[id] || !W || !W.s) continue;
+    for (const [id, W0] of Object.entries(data.w || {})) {
+      if (!byId[id] || !W0 || typeof W0 !== "object" || !W0.s || typeof W0.s !== "object") continue;
+      const W = cleanWorld(W0);
       const mine = worlds[id] || (savedRaw[id] && JSON.parse(savedRaw[id]));
       if (!mine || (W.at || 0) > (mine.at || 0)) { worlds[id] = W; const raw = JSON.stringify(W); savedRaw[id] = raw; ls.set(WKEY(id), await zip(raw)); worldsIn++; }
     }
     if (Object.hasOwn(byId, p.c)) P.current = p.c;
     P.started = true; save();
     return { added, worldsIn };
+  }
+  // A workspace from a link, file or gist is untrusted: keep only plain data, and turn the saved
+  // terminal transcript (stored as HTML) back into escaped text so it can never inject markup.
+  const toText = (html) => { try { return new DOMParser().parseFromString(String(html), "text/html").body.textContent || ""; } catch { return String(html).replace(/<[^>]*>/g, ""); } };
+  function cleanWorld(W) {
+    const str = (v) => (typeof v === "string" ? v : "");
+    return {
+      s: W.s,
+      lines: (Array.isArray(W.lines) ? W.lines : []).slice(-800).map((l) => esc(toText(l))),
+      chat: (Array.isArray(W.chat) ? W.chat : []).slice(-60).filter((m) => m && typeof m.text === "string").map((m) => ({ who: m.who === "me" ? "me" : "maya", text: m.text.slice(0, 8000) })),
+      coachMem: {},
+      tabs: (Array.isArray(W.tabs) ? W.tabs : []).filter((t) => typeof t === "string").slice(0, 8),
+      active: typeof W.active === "string" ? W.active : null,
+      url: /^https?:\/\//.test(str(W.url)) ? str(W.url).slice(0, 300) : "http://localhost:3000",
+      open: Object.fromEntries(Object.entries(W.open && typeof W.open === "object" ? W.open : {}).filter(([k]) => typeof k === "string").map(([k, v]) => [k, !!v])),
+      at: Number(W.at) || 0,
+    };
   }
   const syncMsg = (r) => (r.added || r.worldsIn ? `Synced: ${r.added} ticket${r.added === 1 ? "" : "s"} and ${r.worldsIn} ticket workspace${r.worldsIn === 1 ? "" : "s"} from your other device.` : "Synced. You were already up to date.");
   async function syncSheet() {
@@ -559,8 +577,11 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
   }
   async function syncFromHash() {
     if (!/^#sync=/.test(location.hash)) return;
-    const r = await importCode(decodeURIComponent(location.hash.slice(6)));
+    const code = decodeURIComponent(location.hash.slice(6));
     try { history.replaceState(null, "", location.pathname + location.search); } catch { /* ignore */ }
+    // Only load a sync link the person meant to open (someone else could send you one).
+    if (!confirm("Load the Launch Desk progress in this link?\n\nIt merges with the progress on this device. Only say yes if the link came from you.")) { render(); return; }
+    const r = await importCode(code);
     for (const k of Object.keys(worlds)) delete worlds[k];
     render();
     setTimeout(() => flash(r === -1 ? "That sync link looks damaged. Try copying it again." : syncMsg(r), r === -1), 300);
@@ -573,6 +594,8 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
 
   OD.game = { render, progress: () => P, exportCode, importCode, world: (id) => world(byId[id]).s, exec: (l) => exec(l), reset: () => { P = blank(); save(); for (const k of Object.keys(worlds)) delete worlds[k]; for (const k of ls.keys()) if (k.startsWith("launchdesk.w.")) ls.del(k); render(); }, flush: async () => { for (const id of Object.keys(worlds)) { clearTimeout(saveTimers[id]); const W = worlds[id]; W.at = W.at || Date.now(); const raw = JSON.stringify(W); savedRaw[id] = raw; ls.set(WKEY(id), await zip(raw)); } } };
   (async () => {
+    // Don't run inside someone else's page (a frame could trick clicks or read nothing but still confuse you).
+    if (window.top !== window.self) { app.innerHTML = `<p class="loading">Launch Desk can't run inside another page. <a href="${esc(location.href)}" target="_top" rel="noopener">Open it directly</a>.</p>`; return; }
     app.innerHTML = `<p class="loading">Loading your desk…</p>`;
     await loadSaved();
     if (/^#sync=/.test(location.hash)) await syncFromHash(); else render();
