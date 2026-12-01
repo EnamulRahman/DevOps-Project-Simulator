@@ -122,8 +122,10 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
           <div class="splitter" id="split" role="separator" aria-orientation="horizontal" aria-label="Resize the editor and terminal (arrow keys)" tabindex="0" title="Drag to resize · double-click to reset"></div>
           <section class="term" id="term" aria-label="Terminal">
             <div class="tbar"><span class="ttab">TERMINAL</span><span class="dim">zsh · ${esc(s.host)}</span><button class="link" id="tclear" title="Clear (Ctrl+L)">clear</button><button class="mini maxb" id="maxTerm" title="Maximise the terminal (hide the editor)">▢</button></div>
-            <div class="out" id="out" tabindex="-1"></div>
-            <form class="in" id="cmdf" autocomplete="off"><label id="pr" for="cmd"></label><input id="cmd" spellcheck="false" autocapitalize="off" autocomplete="off" enterkeyhint="send" aria-label="Command"><button class="run" title="Run">⏎</button></form>
+            <div class="tscroll" id="tscroll">
+              <div class="out" id="out" tabindex="-1"></div>
+              <form class="in" id="cmdf" autocomplete="off"><label id="pr" for="cmd"></label><input id="cmd" spellcheck="false" autocapitalize="off" autocomplete="off" enterkeyhint="send" aria-label="Command"><button class="run" title="Run">⏎</button></form>
+            </div>
           </section>
         </main>
         <aside class="guide" id="guide"></aside>
@@ -367,7 +369,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
   }
 
   // ------------------------------------------------------------------ terminal
-  function paintTerm() { const W = world(cur), out = $("#out"); if (!out) return; out.innerHTML = W.lines.join("\n"); out.scrollTop = out.scrollHeight; $("#pr").textContent = W.s.pending ? W.s.pending.prompt : OD.prompt(W.s); }
+  function paintTerm() { const W = world(cur), out = $("#out"); if (!out) return; out.innerHTML = W.lines.join("\n"); const sc = $("#tscroll"); if (sc) sc.scrollTop = sc.scrollHeight; $("#pr").textContent = W.s.pending ? W.s.pending.prompt : OD.prompt(W.s); }
   let hi = 0;
   function terminal() {
     const W = world(cur), s = W.s, input = $("#cmd");
@@ -382,7 +384,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
       else if (e.key === "l" && e.ctrlKey) { e.preventDefault(); W.lines.length = 0; paintTerm(); }
       else if (e.key === "c" && e.ctrlKey && !window.getSelection().toString()) { e.preventDefault(); W.lines.push(`<span class="pr">${esc(OD.prompt(s))}</span> ${esc(input.value)}^C`); input.value = ""; if (s.pending) { s.pending = null; W.lines.push("Cancelled."); } paintTerm(); }
     };
-    $("#out").onclick = () => { if (!window.getSelection().toString()) input.focus(); };
+    $("#tscroll").onclick = (e) => { if (!window.getSelection().toString() && !e.target.closest("button")) input.focus({ preventScroll: true }); };
   }
   function exec(line) {
     const W = world(cur), s = W.s;
