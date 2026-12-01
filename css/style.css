@@ -181,7 +181,9 @@ body.desk { height: 100%; overflow: hidden; }
 .term { flex: 1 1 0; min-height: 90px; display: flex; flex-direction: column; background: var(--term); }
 .term .tbar { background: var(--vs-side); border-top: 1px solid var(--vs-line); }
 .ttab { color: #e7e7e7; border-bottom: 1px solid var(--amber); padding-bottom: 2px; font-weight: 600; letter-spacing: .04em; }
-.out { flex: 1; overflow-y: auto; padding: 8px 12px 4px; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; color: #cfe0ee; outline: none; }
+/* the prompt follows the output, like a real terminal: both scroll together */
+.tscroll { flex: 1; min-height: 0; overflow-y: auto; cursor: text; }
+.out { padding: 8px 12px 2px; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; color: #cfe0ee; outline: none; }
 .out .pr, .in label { color: var(--green); }
 .out .err { color: #fca5a5; } .out .err .g { color: var(--green); }
 .out b { color: var(--amber); font-weight: 600; }
