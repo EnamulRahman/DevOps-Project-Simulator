@@ -104,6 +104,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
       <header class="top">
         <div class="logo"><span class="logo-mark">⬢</span> Launch Desk <small class="bl">· Listly</small></div>
         <div class="me"><span class="rank">${esc(OD.RANKS[r].title)}</span><div class="xpbar" title="${xp()} / ${totalXp} XP"><div style="width:${pct}%"></div></div><span class="xpn">${xp()} XP</span></div>
+        <div class="lay" role="group" aria-label="Layout"><button class="btn sm ghost" id="tgL" title="Show or hide the task panel">◧ <span class="bl">Task</span></button><button class="btn sm ghost" id="tgR" title="Show or hide the guide panel"><span class="bl">Guide</span> ◨</button><button class="btn sm ghost" id="tgF" title="Full screen" hidden>⛶</button></div>
         <div class="acts"><button class="btn sm ask" id="ask" title="Ask your supervisor">💬 <span class="bl">Ask Maya</span></button><button class="btn sm" id="sync" title="Continue on another device">☁️ <span class="bl">Sync</span></button><button class="btn sm" id="stories" title="Your interview stories">🎤 <span class="bl">Stories</span></button><button class="btn sm" id="binder" title="Cheat sheet">📒 <span class="bl">Binder</span></button><button class="btn sm ghost" id="menu" title="Start page">⌂</button></div>
       </header>
       <nav class="tabs" role="tablist">${[["task", "📋 Task"], ["code", "🧑‍💻 Code"], ["term", "⌨️ Terminal"], ["guide", "🧭 Guide"]].map(([k, l]) => `<button role="tab" data-p="${k}" class="${pane === k ? "on" : ""}">${l}</button>`).join("")}</nav>
@@ -111,15 +112,16 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
         <aside class="task" id="taskp"></aside>
         <main class="work">
           <section class="vscode" id="vscode">
-            <div class="vs-top"><span class="vs-dots"><i></i><i></i><i></i></span><span class="vs-title">todo — Visual Studio Code</span><button class="link" id="reset" title="Rebuild this ticket's world from scratch">↺ Reset ticket</button></div>
+            <div class="vs-top"><span class="vs-dots"><i></i><i></i><i></i></span><span class="vs-title">todo — Visual Studio Code</span><button class="link" id="reset" title="Rebuild this ticket's world from scratch">↺ Reset ticket</button><button class="mini maxb" id="maxCode" title="Maximise the editor (hide the terminal)">▢</button></div>
             <div class="vs-body">
               <nav class="explorer" id="explorer" aria-label="Explorer"></nav>
               <div class="editor"><div class="etabs" id="etabs"></div><div class="epane" id="epane"></div></div>
             </div>
             <div class="vs-status" id="vstatus"></div>
           </section>
+          <div class="splitter" id="split" role="separator" aria-orientation="horizontal" aria-label="Resize the editor and terminal (arrow keys)" tabindex="0" title="Drag to resize · double-click to reset"></div>
           <section class="term" id="term" aria-label="Terminal">
-            <div class="tbar"><span class="ttab">TERMINAL</span><span class="dim">zsh · ${esc(s.host)}</span><button class="link" id="tclear" title="Clear (Ctrl+L)">clear</button></div>
+            <div class="tbar"><span class="ttab">TERMINAL</span><span class="dim">zsh · ${esc(s.host)}</span><button class="link" id="tclear" title="Clear (Ctrl+L)">clear</button><button class="mini maxb" id="maxTerm" title="Maximise the terminal (hide the editor)">▢</button></div>
             <div class="out" id="out" tabindex="-1"></div>
             <form class="in" id="cmdf" autocomplete="off"><label id="pr" for="cmd"></label><input id="cmd" spellcheck="false" autocapitalize="off" autocomplete="off" enterkeyhint="send" aria-label="Command"><button class="run" title="Run">⏎</button></form>
           </section>
@@ -136,8 +138,49 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     $("#ask").onclick = () => { const c = $("#chat"); c.hidden = !c.hidden; if (!c.hidden) chat(); };
     $("#reset").onclick = () => { if (!confirm(`Reset ${cur.id}? Your files and terminal for this ticket go back to the start.`)) return; delete worlds[cur.id]; delete savedRaw[cur.id]; ls.del(WKEY(cur.id)); render(); flash("Ticket reset. Fresh start! 🌱"); };
     $("#tclear").onclick = () => { W.lines.length = 0; paintTerm(); };
+    layoutControls();
     taskPanel(); guidePanel(); explorer(); editorTabs(); terminal();
     refreshChecks(true);
+  }
+
+  // ------------------------------------------------------------------ layout: hide side panels, resize editor/terminal, maximise, full screen
+  const UI_KEY = "launchdesk.ui";
+  const UI = (() => { const d = { left: true, right: true, split: 0.58, max: "" }; try { const v = JSON.parse(ls.get(UI_KEY) || "{}"); return { left: v.left !== false, right: v.right !== false, split: Math.min(0.85, Math.max(0.15, Number(v.split) || d.split)), max: ["code", "term"].includes(v.max) ? v.max : "" }; } catch { return d; } })();
+  const saveUI = () => ls.set(UI_KEY, JSON.stringify(UI));
+  function applyLayout() {
+    const g = $(".grid"), w = $(".work"); if (!g || !w) return;
+    g.classList.toggle("no-left", !UI.left); g.classList.toggle("no-right", !UI.right);
+    w.dataset.max = UI.max; w.style.setProperty("--split", `${Math.round(UI.split * 1000) / 10}%`);
+    const set = (id, on, label) => { const b = $(id); if (b) { b.setAttribute("aria-pressed", String(on)); if (label) b.title = label; } };
+    set("#tgL", UI.left, UI.left ? "Hide the task panel" : "Show the task panel");
+    set("#tgR", UI.right, UI.right ? "Hide the guide panel" : "Show the guide panel");
+    set("#maxCode", UI.max === "code", UI.max === "code" ? "Restore the terminal" : "Maximise the editor (hide the terminal)");
+    set("#maxTerm", UI.max === "term", UI.max === "term" ? "Restore the editor" : "Maximise the terminal (hide the editor)");
+    const sp = $("#split"); if (sp) sp.setAttribute("aria-valuenow", String(Math.round(UI.split * 100)));
+  }
+  function layoutControls() {
+    $("#tgL").onclick = () => { UI.left = !UI.left; saveUI(); applyLayout(); };
+    $("#tgR").onclick = () => { UI.right = !UI.right; saveUI(); applyLayout(); };
+    $("#maxCode").onclick = () => { UI.max = UI.max === "code" ? "" : "code"; saveUI(); applyLayout(); };
+    $("#maxTerm").onclick = () => { UI.max = UI.max === "term" ? "" : "term"; saveUI(); applyLayout(); };
+    const fs = $("#tgF");
+    if (document.fullscreenEnabled) {
+      fs.hidden = false;
+      const label = () => { const on = !!document.fullscreenElement; fs.textContent = on ? "⤡" : "⛶"; fs.title = on ? "Exit full screen" : "Full screen"; fs.setAttribute("aria-pressed", String(on)); };
+      fs.onclick = () => { (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => flash("Your browser didn't allow full screen.", true)); };
+      document.onfullscreenchange = label; label();
+    }
+    const sp = $("#split"), work = $(".work");
+    const setSplit = (v) => { UI.split = Math.min(0.85, Math.max(0.15, v)); applyLayout(); };
+    sp.onpointerdown = (e) => {
+      e.preventDefault(); sp.setPointerCapture(e.pointerId); sp.classList.add("drag"); document.body.classList.add("resizing");
+      const r = work.getBoundingClientRect();
+      sp.onpointermove = (ev) => setSplit((ev.clientY - r.top) / r.height);
+      sp.onpointerup = sp.onpointercancel = () => { sp.onpointermove = null; sp.classList.remove("drag"); document.body.classList.remove("resizing"); saveUI(); };
+    };
+    sp.ondblclick = () => { setSplit(0.58); saveUI(); };
+    sp.onkeydown = (e) => { if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); setSplit(UI.split + (e.key === "ArrowUp" ? -0.05 : 0.05)); saveUI(); } };
+    applyLayout();
   }
   function setPane(p) { pane = p; const g = $(".grid"); if (g) g.dataset.pane = p; $$(".tabs button").forEach((x) => x.classList.toggle("on", x.dataset.p === p)); if (p === "term") setTimeout(() => $("#cmd") && $("#cmd").focus(), 30); if (p === "code") renderEditor(); }
 
