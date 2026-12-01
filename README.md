@@ -80,6 +80,7 @@ node test/wrong.test.js       # tempting-but-wrong fixes are rejected
 node test/ui.test.js          # plays all 19 tickets through the real UI (Playwright; serve the folder on :8765 first)
 node test/sync.test.js        # two browsers sync progress and work both ways (serve on :8765 first)
 node test/coach.test.js       # the built-in coach explains and nudges without leaking solutions
+node test/flex.test.js        # reasonable variations (other ports, names, file names) are accepted
 ```
 
 ## Project layout

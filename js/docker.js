@@ -476,7 +476,7 @@
       }
       for (const p of ports) {
         const owner = OD.dockerPortOwner(s, p.host);
-        if (owner || (s.local.server && s.local.server.port === p.host)) return fail(`docker: Error response from daemon: driver failed programming external connectivity on endpoint ${name} (${OD.sha(name).slice(0, 64)}): Bind for 0.0.0.0:${p.host} failed: port is already allocated.\n\n💡 ${owner ? `Container '${owner}' already uses port ${p.host}.` : `Something on your laptop (npm start, job %1) already uses port ${p.host}. Stop it with: kill %1`}`, 125);
+        if (owner || (s.local.server && s.local.server.port === p.host)) return fail(`docker: Error response from daemon: driver failed programming external connectivity on endpoint ${name} (${OD.sha(name).slice(0, 64)}): Bind for 0.0.0.0:${p.host} failed: port is already allocated.\n\n💡 ${owner ? `Container '${owner}' already uses port ${p.host}. Remove it, or publish a different laptop port (e.g. -p ${p.host + 1}:${p.container}).` : `Something on your laptop (npm start, job %1) already uses port ${p.host}. Stop it with kill %1, or publish a different laptop port (e.g. -p ${p.host + 1}:${p.container}).`}`, 125);
       }
       if (clash && !flags.name) clash.name += "_old";
       const c = { id: cid(s, name), name, image: ref, imageId: img.id, status: "created", ports, env, mounts, user: flags.u || flags.user || null, cmd: pos.length > 1 ? pos.slice(1) : null, created: D(s).n, rm: !!flags.rm, logs: "", detached: !!flags.d };
