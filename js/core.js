@@ -15,6 +15,17 @@
   OD.ECR = `${OD.ACCT}.dkr.ecr.${OD.REGION}.amazonaws.com`;
   OD.HOME = "/home/dev";
   OD.ROOT = "/home/dev/todo";
+  // The two portals. Each one is your real project: same account, regions, names and domains.
+  OD.TRACKS = {
+    ecs: { ACCT: "313549093322", REGION: "eu-west-1", ORG: "EnamulRahman", REPO: "memos-aws-infra", ZONE: "myegh.com", ZONES: ["myegh.com"], HOST: "tm.myegh.com", ROOT: "/home/dev/memos-aws-infra" },
+    eks: { ACCT: "313549093322", REGION: "eu-west-2", ORG: "EnamulRahman", REPO: "EKS-memos-deployment", ZONE: "lab.myegh.com", ZONES: ["myegh.com", "lab.myegh.com"], HOST: "app.lab.myegh.com", ROOT: "/home/dev/EKS-memos-deployment" },
+  };
+  OD.setTrack = (t) => {
+    Object.assign(OD, OD.TRACKS[t]); OD.TRACK = t;
+    OD.REPO_URL = `https://github.com/${OD.ORG}/${OD.REPO}.git`;
+    OD.ECR = `${OD.ACCT}.dkr.ecr.${OD.REGION}.amazonaws.com`;
+  };
+  OD.zoneId = (z) => "Z0" + (OD.hash(z) + OD.hash("z" + z)).toUpperCase().slice(0, 18);
 
   // ------------------------------------------------------------------ helpers
   OD.human = (mb) => (mb >= 1000 ? `${(mb / 1000).toFixed(2)}GB` : `${Math.round(mb)}MB`);
@@ -146,7 +157,7 @@
       git: { branch: "main", head: { main: null }, index: null, commits: {}, remote: { main: null }, blobs: {}, prs: [], protect: !!opts.protect, user: "dev" },
       gh: { secrets: opts.secrets || [], runs: [], vars: {} },
       tf: { dirs: {} },
-      aws: { s3: {}, ecr: {}, iam: { roles: {}, oidc: {} }, vpc: null, eks: null, route53: { [OD.ZONE]: { id: "Z0123456789ABCDEFGHIJ", records: {} } }, elbs: [], volumes: [] },
+      aws: { s3: {}, ecr: {}, iam: { roles: {}, oidc: {}, slr: {} }, vpc: null, eks: null, route53: Object.fromEntries((OD.ZONES || [OD.ZONE]).map((z) => [z, { id: OD.zoneId(z), records: {} }])), elbs: [], volumes: [], r: {}, ecs: { taskdefs: {}, services: {}, tasks: [] }, logs: {}, acm: {} },
       k8s: { ctx: null, objects: {}, helm: {}, events: [], rev: {} },
       pending: null, jobs: [], log: [],
     };
