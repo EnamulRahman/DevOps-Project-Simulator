@@ -24,7 +24,16 @@
     Object.assign(OD, OD.TRACKS[t]); OD.TRACK = t;
     OD.REPO_URL = `https://github.com/${OD.ORG}/${OD.REPO}.git`;
     OD.ECR = `${OD.ACCT}.dkr.ecr.${OD.REGION}.amazonaws.com`;
+    if (OD.useTrack) OD.useTrack(t);
   };
+  // Which portal is open: set by the page (window.LD_TRACK) or remembered from your last pick.
+  OD.TRACK_KEY = "launchdesk.track";
+  {
+    let saved = window.LD_TRACK || null;
+    if (!saved) { try { saved = window.localStorage && window.localStorage.getItem(OD.TRACK_KEY); } catch { saved = null; } }
+    OD.TRACK_CHOSEN = !!OD.TRACKS[saved];
+    OD.setTrack(OD.TRACK_CHOSEN ? saved : "ecs");
+  }
   OD.zoneId = (z) => "Z0" + (OD.hash(z) + OD.hash("z" + z)).toUpperCase().slice(0, 18);
 
   // ------------------------------------------------------------------ helpers
