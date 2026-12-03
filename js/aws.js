@@ -328,7 +328,7 @@
     aws_iam_openid_connect_provider: (s, it, a) => { for (const k of Object.keys(s.aws.iam.oidc)) if (s.aws.iam.oidc[k].url === String(a.url).replace(/^https:\/\//, "")) delete s.aws.iam.oidc[k]; return { secs: 1 }; },
     aws_eks_addon: (s, it, a) => { if (s.aws.eks && s.aws.eks.extraAddons) delete s.aws.eks.extraAddons[a.addon_name]; return { secs: 20 }; },
     helm_release: (s, it, a) => (OD.helmUninstall ? OD.helmUninstall(s, a) : { secs: 1 }),
-    aws_vpc: (s, it) => { const id = it.out.id; const deps = ["aws_subnet", "aws_internet_gateway", "aws_security_group", "aws_route_table"].flatMap((t) => all(s, t).filter((x) => x.attrs.vpc_id === id)); const foreign = (s.aws.elbs || []).filter((x) => !x.terraform && !(x.deleting && x.deleting < s.tick)); if (deps.length || (foreign.length && s.aws.vpc && s.aws.vpc.id === id)) return err(`deleting EC2 VPC (${id})`, "EC2: DeleteVpc", 400, `api error DependencyViolation: The vpc '${id}' has dependencies and cannot be deleted.`); return { secs: 1 }; },
+    aws_vpc: (s, it) => { const id = it.out.id; const deps = ["aws_subnet", "aws_internet_gateway", "aws_security_group", "aws_route_table"].flatMap((t) => all(s, t).filter((x) => x.attrs.vpc_id === id)); const foreign = (s.aws.elbs || []).filter((x) => !x.terraform && !(x.deleting && x.deleting <= OD.now(s))); if (deps.length || (foreign.length && s.aws.vpc && s.aws.vpc.id === id)) return err(`deleting EC2 VPC (${id})`, "EC2: DeleteVpc", 400, `api error DependencyViolation: The vpc '${id}' has dependencies and cannot be deleted.`); return { secs: 1 }; },
     aws_subnet: (s, it) => { const id = it.out.id; const used = all(s, "aws_lb").some((l) => (l.attrs.subnets || []).includes(id)) || all(s, "aws_nat_gateway").some((n) => n.attrs.subnet_id === id) || Object.values(s.aws.ecs.services).some((x) => x.status === "ACTIVE" && x.desired > 0 && (x.net.subnets || []).includes(id)); if (used) return err(`deleting EC2 Subnet (${id})`, "EC2: DeleteSubnet", 400, `api error DependencyViolation: The subnet '${id}' has dependencies and cannot be deleted.`); return { secs: 1 }; },
     aws_internet_gateway: (s, it, a) => { const id = it.out.id; const mapped = all(s, "aws_nat_gateway").some((n) => { const sub = find(s, "aws_subnet", n.attrs.subnet_id); return sub && sub.attrs.vpc_id === a.vpc_id; }); if (mapped) return { err: `detaching EC2 Internet Gateway (${id}) from VPC (${a.vpc_id}): operation error EC2: DetachInternetGateway, https response error StatusCode: 400, api error DependencyViolation: Network ${a.vpc_id} has some mapped public address(es). Please unmap those public address(es) before detaching the gateway.`, secs: 900, hang: true }; return { secs: 1 }; },
     aws_eip: (s, it) => { if (all(s, "aws_nat_gateway").some((n) => n.attrs.allocation_id === it.out.id)) return err(`releasing EC2 EIP (${it.out.id})`, "EC2: ReleaseAddress", 400, `api error InvalidIPAddress.InUse: Address ${it.out.public_ip} is in use.`); return { secs: 1 }; },
@@ -387,8 +387,8 @@
   function destroyModule(s, u) {
     const A = s.aws, cur = u.entries[0].cur || {};
     if (cur.mod === "vpc") {
-      const lbs = (A.elbs || []).filter((x) => !x.terraform && !(x.deleting && x.deleting < s.tick));
-      if (lbs.length) return { err: `deleting EC2 VPC (${A.vpc && A.vpc.id}): operation error EC2: DeleteVpc, https response error StatusCode: 400, api error DependencyViolation: The vpc '${A.vpc && A.vpc.id}' has dependencies and cannot be deleted.\n\n(Something Terraform didn't create is still inside the VPC: the load balancer that Kubernetes made for the ingress controller. Destroy the ingress controller first, then the rest.)`, hang: true };
+      const lbs = (A.elbs || []).filter((x) => !x.terraform && !(x.deleting && x.deleting <= OD.now(s)));
+      if (lbs.length) { if (A.vpc) A.vpc.nat = false; return { err: `deleting EC2 VPC (${A.vpc && A.vpc.id}): operation error EC2: DeleteVpc, https response error StatusCode: 400, api error DependencyViolation: The vpc '${A.vpc && A.vpc.id}' has dependencies and cannot be deleted.\n\n(Something Terraform didn't create is still inside the VPC: the load balancer that Kubernetes made for the ingress controller. Destroy the ingress controller first, then the rest.)`, hang: true }; }
       A.vpc = null; return { secs: 61 };
     }
     if (cur.mod === "eks") { A.eks = null; s.k8s.objects = {}; s.k8s.helm = {}; s.k8s.ctxBroken = true; return { secs: 290 }; }
@@ -407,6 +407,60 @@
     return z.records[`${host}|A`] || z.records[`${host}|CNAME`] || { nx: true };
   };
   OD.resolveDNS = resolveDNS;
+  // ---- DNS time + negative caching (an NXDOMAIN answer is remembered for min(SOA TTL 900, SOA minimum) seconds)
+  OD.now = (s) => (s.tick || 0) * 5 + (s.slept || 0);
+  const zoneNameFor = (s, host) => Object.keys(s.aws.route53 || {}).filter((n) => host === n || host.endsWith("." + n)).sort((a, b) => b.length - a.length)[0] || null;
+  OD.zoneNameFor = zoneNameFor;
+  OD.zoneFor = (s, host) => { const n = zoneNameFor(s, host); return n ? s.aws.route53[n] : null; };
+  const soaLine = (zn, z) => `${zn}.\t\t900\tIN\tSOA\t${(z.ns || ["ns-1536.awsdns-00.co.uk."])[0]} awsdns-hostmaster.amazon.com. 1 7200 900 1209600 ${z.soaNeg ?? 86400}`;
+  OD.dnsLookup = (s, name, type, o = {}) => {
+    s.dnsNeg = s.dnsNeg || {};
+    const now = OD.now(s), c = s.dnsNeg[name];
+    if (c && c.until > now) return { nx: true, cached: true, left: c.until - now, zone: c.zone, ttl: c.ttl };
+    const zn = zoneNameFor(s, name); if (!zn) return { nx: true, noZone: true };
+    const z = s.aws.route53[zn];
+    if (o.challenge) {
+      // cert-manager creates the _acme-challenge TXT record and checks it straight away, before Route 53 has finished
+      // publishing it: that first lookup says "doesn't exist", and resolvers remember that answer.
+      s.dnsAttempts = s.dnsAttempts || {};
+      if (!s.dnsAttempts[name]) {
+        s.dnsAttempts[name] = now;
+        const neg = z.soaNeg ?? 86400, ttl = Math.min(900, neg);
+        if (neg > 60) { s.dnsNeg[name] = { until: now + ttl, zone: zn, ttl }; return { nx: true, first: true, left: ttl, zone: zn, ttl }; }
+      }
+      return { ok: true, txt: true };
+    }
+    const r = resolveDNS(s, name);
+    if (r && !r.nx) return { ok: true, rec: r };
+    return { nx: true, zone: zn };
+  };
+  C.dig = (s, a) => {
+    const short = a.includes("+short"); const args = a.filter((x) => !x.startsWith("+") && !x.startsWith("@"));
+    const TYPES = /^(A|AAAA|CNAME|TXT|NS|SOA|MX|CAA|ANY)$/i; if (TYPES.test(args[0] || "") && args[1]) args.reverse();
+    const name = String(args[0] || "").replace(/\.$/, ""), type = (args[1] || "A").toUpperCase();
+    if (!name) return fail("usage: dig [@server] name [type] [+short]");
+    const zn = zoneNameFor(s, name), z = zn && s.aws.route53[zn];
+    let ans = [], nx = false, auth = null;
+    if (z) {
+      if (type === "SOA" && name === zn) ans.push(soaLine(zn, z));
+      else if (type === "NS" && name === zn) ans.push(...(z.ns || ["ns-1536.awsdns-00.co.uk.", "ns-512.awsdns-00.net.", "ns-0.awsdns-00.com.", "ns-1024.awsdns-00.org."]).map((v) => `${zn}.\t\t172800\tIN\tNS\t${v}`));
+      else {
+        const c = (s.dnsNeg || {})[name];
+        if (c && c.until > OD.now(s)) { nx = true; auth = soaLine(c.zone, s.aws.route53[c.zone] || z).replace("\t900\t", `\t${c.until - OD.now(s)}\t`); }
+        else {
+          const r = z.records[`${name}|${type}`] || (type === "A" ? z.records[`${name}|CNAME`] : null);
+          if (r && r.alias) { const lb = String(r.alias.name).replace(/\.$/, ""); ans.push(`${name}.\t\t60\tIN\tA\t${["52", "18", "3"][0]}.${parseInt(OD.hash(lb).slice(0, 2), 16)}.${parseInt(OD.hash(lb).slice(2, 4), 16)}.${parseInt(OD.hash(lb).slice(4, 6), 16)}`); }
+          else if (r) ans.push(...(r.values || []).map((v) => `${name}.\t\t${r.ttl || 300}\tIN\t${r.type}\t${v}`));
+          else if (Object.keys(z.records).some((k) => k.startsWith(name + "|"))) auth = soaLine(zn, z);
+          else { nx = true; auth = soaLine(zn, z); }
+        }
+      }
+    } else nx = true;
+    OD.note(s, "dig");
+    if (short) return ok(ans.map((l) => l.split("\t").pop()).join("\n"));
+    return ok(`; <<>> DiG 9.10.6 <<>> ${a.join(" ")}\n;; global options: +cmd\n;; Got answer:\n;; ->>HEADER<<- opcode: QUERY, status: ${nx ? "NXDOMAIN" : "NOERROR"}, id: ${parseInt(OD.hash(name), 16) % 65535}\n;; flags: qr rd ra; QUERY: 1, ANSWER: ${ans.length}, AUTHORITY: ${auth ? 1 : 0}, ADDITIONAL: 1\n\n;; QUESTION SECTION:\n;${name}.\t\t\tIN\t${type}\n${ans.length ? "\n;; ANSWER SECTION:\n" + ans.join("\n") + "\n" : ""}${auth ? "\n;; AUTHORITY SECTION:\n" + auth + "\n" : ""}\n;; Query time: 23 msec\n;; SERVER: 8.8.8.8#53(8.8.8.8)\n;; MSG SIZE  rcvd: 128`);
+  };
+  C.nslookup = (s, a) => { const r = C.dig(s, [a[0], "+short"]); return r.out ? ok(`Server:\t\t8.8.8.8\nAddress:\t8.8.8.8#53\n\nNon-authoritative answer:\nName:\t${a[0]}\nAddress: ${r.out.split("\n")[0]}`) : fail(`Server:\t\t8.8.8.8\nAddress:\t8.8.8.8#53\n\n** server can't find ${a[0]}: NXDOMAIN`, 1); };
 
   // ------------------------------------------------------------------ ECS runtime: are the tasks healthy, and why not?
   const subnetRoute = (s, sub) => {
@@ -654,7 +708,7 @@
   const E404 = (op, code, msg, rc = 254) => fail(`\nAn error occurred (${code}) when calling the ${op} operation: ${msg}`, rc);
   C.aws = (s, a) => {
     const [svc, op, ...rest] = a;
-    const { flags, pos } = OD.parseArgs(rest, ["region", "name", "names", "bucket", "repository-name", "role-name", "hosted-zone-id", "query", "output", "profile", "versioning-configuration", "kubeconfig", "alias", "image-ids", "cluster-name", "cluster", "services", "tasks", "service-name", "target-group-arn", "load-balancer-arn", "log-group-name", "log-group-name-prefix", "certificate-arn", "since", "filters", "vpc-ids", "group-ids", "desired-status", "family-prefix", "task-definition", "max-items", "key", "dns-name", "nat-gateway-ids", "subnet-ids", "role-arn", "web-identity-token", "role-session-name", "attribute-names", "repository-names", "max-results", "force-new-deployment", "desired-count", "format"]);
+    const { flags, pos } = OD.parseArgs(rest, ["region", "name", "names", "bucket", "repository-name", "role-name", "hosted-zone-id", "query", "output", "profile", "versioning-configuration", "kubeconfig", "alias", "image-ids", "cluster-name", "cluster", "services", "tasks", "service-name", "target-group-arn", "load-balancer-arn", "log-group-name", "log-group-name-prefix", "certificate-arn", "since", "filters", "vpc-ids", "group-ids", "desired-status", "family-prefix", "task-definition", "max-items", "key", "dns-name", "nat-gateway-ids", "subnet-ids", "role-arn", "web-identity-token", "role-session-name", "attribute-names", "repository-names", "max-results", "force-new-deployment", "desired-count", "format", "change-batch", "id"]);
     const A = s.aws;
     const region = flags.region || s.env.AWS_REGION || s.env.AWS_DEFAULT_REGION || OD.REGION;
     if (!svc || svc === "help") return ok("usage: aws [options] <command> <subcommand> [<subcommand> ...] [parameters]\n\nUseful here:\n  aws sts get-caller-identity\n  aws s3 ls · aws s3api get-bucket-versioning --bucket B\n  aws ecr describe-repositories · aws ecr describe-images --repository-name memos\n  aws ecs list-clusters · aws ecs describe-services --cluster C --services S\n  aws ecs list-tasks --cluster C --desired-status STOPPED · aws ecs describe-tasks --cluster C --tasks ARN\n  aws elbv2 describe-load-balancers · aws elbv2 describe-target-health --target-group-arn ARN\n  aws logs tail /ecs/memos\n  aws acm list-certificates · aws route53 list-hosted-zones\n  aws ec2 describe-vpcs · describe-subnets · describe-nat-gateways · describe-security-groups\n  aws eks update-kubeconfig --name N --region R\n\nAdd --query 'JMESPath' and --output text|json|table to shape the answer.");
@@ -730,7 +784,7 @@
       if (op === "wait") return fail("Waiter ServicesStable failed: Max attempts exceeded (the simulator's ECS answers right away: use describe-services)");
     }
     if (svc === "elbv2") {
-      if (op === "describe-load-balancers") { const names = flags.names ? OD.list(flags.names).flatMap((x) => String(x).split(/\s+/)) : null; const lbs = all(s, "aws_lb").filter((l) => !names || names.includes(l.out.name)); if (names && !lbs.length) return E404("DescribeLoadBalancers", "LoadBalancerNotFound", `Load balancers '[${names.join(", ")}]' not found`); return J({ LoadBalancers: [...lbs.map((l) => ({ LoadBalancerArn: l.out.arn, DNSName: l.out.dns_name, CanonicalHostedZoneId: l.out.zone_id, LoadBalancerName: l.out.name, Scheme: l.attrs.internal ? "internal" : "internet-facing", VpcId: (find(s, "aws_subnet", (l.attrs.subnets || [])[0]) || { attrs: {} }).attrs.vpc_id, State: { Code: "active" }, Type: l.attrs.load_balancer_type || "application", AvailabilityZones: (l.attrs.subnets || []).map((id) => ({ ZoneName: (find(s, "aws_subnet", id) || { out: {} }).out.availability_zone, SubnetId: id })), SecurityGroups: l.attrs.security_groups || [] })), ...(A.elbs || []).filter((l) => !(l.deleting && l.deleting < s.tick)).map((l) => ({ LoadBalancerName: l.name, DNSName: l.dns, Type: l.type, State: { Code: "active" }, Scheme: "internet-facing" }))] }, flags); }
+      if (op === "describe-load-balancers") { const names = flags.names ? OD.list(flags.names).flatMap((x) => String(x).split(/\s+/)) : null; const lbs = all(s, "aws_lb").filter((l) => !names || names.includes(l.out.name)); if (names && !lbs.length) return E404("DescribeLoadBalancers", "LoadBalancerNotFound", `Load balancers '[${names.join(", ")}]' not found`); return J({ LoadBalancers: [...lbs.map((l) => ({ LoadBalancerArn: l.out.arn, DNSName: l.out.dns_name, CanonicalHostedZoneId: l.out.zone_id, LoadBalancerName: l.out.name, Scheme: l.attrs.internal ? "internal" : "internet-facing", VpcId: (find(s, "aws_subnet", (l.attrs.subnets || [])[0]) || { attrs: {} }).attrs.vpc_id, State: { Code: "active" }, Type: l.attrs.load_balancer_type || "application", AvailabilityZones: (l.attrs.subnets || []).map((id) => ({ ZoneName: (find(s, "aws_subnet", id) || { out: {} }).out.availability_zone, SubnetId: id })), SecurityGroups: l.attrs.security_groups || [] })), ...(A.elbs || []).filter((l) => !(l.deleting && l.deleting <= OD.now(s))).map((l) => ({ LoadBalancerName: l.name, DNSName: l.dns, Type: l.type, State: { Code: "active" }, Scheme: "internet-facing" }))] }, flags); }
       if (op === "describe-target-groups") return J({ TargetGroups: all(s, "aws_lb_target_group").map((t) => { const hc = (t.attrs.health_check || [])[0] || {}; return { TargetGroupArn: t.out.arn, TargetGroupName: t.out.name, Protocol: t.attrs.protocol, Port: t.attrs.port, VpcId: t.attrs.vpc_id, TargetType: t.attrs.target_type || "instance", HealthCheckPath: hc.path || "/", HealthCheckPort: hc.port || "traffic-port", Matcher: { HttpCode: hc.matcher || "200" }, LoadBalancerArns: all(s, "aws_lb_listener").filter((l) => (l.attrs.default_action || []).some((d) => d.target_group_arn === t.out.arn)).map((l) => l.attrs.load_balancer_arn) }; }) }, flags);
       if (op === "describe-listeners") return J({ Listeners: all(s, "aws_lb_listener").filter((l) => !flags["load-balancer-arn"] || l.attrs.load_balancer_arn === flags["load-balancer-arn"]).map((l) => ({ ListenerArn: l.out.arn, LoadBalancerArn: l.attrs.load_balancer_arn, Port: l.attrs.port, Protocol: l.attrs.protocol, SslPolicy: l.attrs.ssl_policy, Certificates: l.attrs.certificate_arn ? [{ CertificateArn: l.attrs.certificate_arn }] : undefined, DefaultActions: (l.attrs.default_action || []).map((d) => ({ Type: d.type, TargetGroupArn: d.target_group_arn, RedirectConfig: d.redirect ? { Protocol: d.redirect[0].protocol, Port: d.redirect[0].port, StatusCode: d.redirect[0].status_code } : undefined })) })) }, flags);
       if (op === "describe-target-health") {
@@ -768,8 +822,35 @@
       if (op === "describe-certificate") { const c = A.acm[flags["certificate-arn"]]; if (!c) return E404("DescribeCertificate", "ResourceNotFoundException", `Could not find certificate ${flags["certificate-arn"]}.`); return J({ Certificate: { CertificateArn: flags["certificate-arn"], DomainName: c.domain, SubjectAlternativeNames: [c.domain, ...c.sans], Status: c.status, Type: "AMAZON_ISSUED", DomainValidationOptions: (c.dvo || []).map((d) => ({ DomainName: d.domain_name, ValidationStatus: c.status === "ISSUED" ? "SUCCESS" : "PENDING_VALIDATION", ResourceRecord: { Name: d.resource_record_name, Type: "CNAME", Value: d.resource_record_value }, ValidationMethod: "DNS" })), InUseBy: all(s, "aws_lb_listener").filter((l) => l.attrs.certificate_arn === flags["certificate-arn"]).map((l) => l.attrs.load_balancer_arn) } }, flags); }
     }
     if (svc === "route53") {
+      if (op === "get-change") return J({ ChangeInfo: { Id: String(flags.id || pos[0] || ""), Status: "INSYNC", SubmittedAt: "2026-12-01T09:20:11.000Z" } }, flags);
+      if (op === "change-resource-record-sets") {
+        const id = String(flags["hosted-zone-id"] || "").replace(/^\/hostedzone\//, ""); const z = zoneById(s, id);
+        if (!z) return E404("ChangeResourceRecordSets", "NoSuchHostedZone", `No hosted zone found with ID: ${id}`);
+        let raw = String(flags["change-batch"] || ""); if (raw.startsWith("file://")) { const c = FS.read(s, FS.norm(s, raw.slice(7))); if (c === null) return fail(`\nError parsing parameter '--change-batch': Unable to load paramfile ${raw}: [Errno 2] No such file or directory: '${raw.slice(7)}'`, 252); raw = c; }
+        let batch; try { batch = JSON.parse(raw); } catch (e) { return fail(`\nError parsing parameter '--change-batch': Invalid JSON: ${e.message}\nJSON received: ${raw.slice(0, 80)}`, 252); }
+        for (const ch of batch.Changes || []) {
+          const rr = ch.ResourceRecordSet || {}, name = String(rr.Name || "").replace(/\.$/, ""), type = rr.Type, act = ch.Action;
+          if (!["CREATE", "UPSERT", "DELETE"].includes(act)) return E404("ChangeResourceRecordSets", "InvalidInput", `Invalid request: Expected Action to be CREATE, DELETE or UPSERT`, 254);
+          if (name !== z[0] && !name.endsWith("." + z[0])) return E404("ChangeResourceRecordSets", "InvalidChangeBatch", `[RRSet with DNS name ${name}. is not permitted in zone ${z[0]}.]`);
+          const vals = (rr.ResourceRecords || []).map((x) => x.Value);
+          if (type === "SOA") {
+            if (act !== "UPSERT") return E404("ChangeResourceRecordSets", "InvalidChangeBatch", "[A HostedZone must contain exactly one SOA record.]");
+            const parts = String(vals[0] || "").trim().split(/\s+/);
+            if (parts.length !== 7 || !/^\d+$/.test(parts[6])) return E404("ChangeResourceRecordSets", "InvalidChangeBatch", `[Invalid Resource Record: 'FATAL problem: InvalidSOA (SOA must have 7 fields: primary-ns hostmaster serial refresh retry expire minimum) encountered with '${vals[0] || ""}'']`);
+            z[1].soaNeg = Number(parts[6]);
+            continue;
+          }
+          const k = `${name}|${type}`;
+          if (act === "DELETE") { if (!z[1].records[k]) return E404("ChangeResourceRecordSets", "InvalidChangeBatch", `[Tried to delete resource record set [name='${name}.', type='${type}'] but it was not found]`); delete z[1].records[k]; continue; }
+          if (act === "CREATE" && z[1].records[k]) return E404("ChangeResourceRecordSets", "InvalidChangeBatch", `[Tried to create resource record set [name='${name}.', type='${type}'] but it already exists]`);
+          z[1].records[k] = { name, type, ttl: rr.TTL, values: vals.length ? vals : undefined, alias: rr.AliasTarget ? { name: rr.AliasTarget.DNSName, zone_id: rr.AliasTarget.HostedZoneId, evaluate: !!rr.AliasTarget.EvaluateTargetHealth } : undefined, owner: "cli" };
+          if (type === "NS") { const child = s.aws.route53[name]; if (child) child.delegated = true; }
+        }
+        OD.note(s, "route53-change");
+        return J({ ChangeInfo: { Id: "/change/C" + OD.hash(raw).toUpperCase().slice(0, 12) + "XYZ", Status: "PENDING", SubmittedAt: "2026-12-01T09:20:11.000Z", Comment: batch.Comment } }, flags);
+      }
       if (op === "list-hosted-zones") return J({ HostedZones: Object.entries(A.route53).map(([n, z]) => ({ Id: "/hostedzone/" + z.id, Name: n + ".", Config: { PrivateZone: false }, ResourceRecordSetCount: 2 + Object.keys(z.records).length })) }, flags);
-      if (op === "list-resource-record-sets") { const id = String(flags["hosted-zone-id"] || "").replace(/^\/hostedzone\//, ""); const z = zoneById(s, id); if (!z) return E404("ListResourceRecordSets", "NoSuchHostedZone", `No hosted zone found with ID: ${id}`); return J({ ResourceRecordSets: [{ Name: z[0] + ".", Type: "NS", TTL: 172800, ResourceRecords: (z[1].ns || ["ns-1536.awsdns-00.co.uk.", "ns-512.awsdns-00.net.", "ns-0.awsdns-00.com.", "ns-1024.awsdns-00.org."]).map((v) => ({ Value: v })) }, { Name: z[0] + ".", Type: "SOA", TTL: 900 }, ...Object.values(z[1].records).map((r) => ({ Name: r.name + ".", Type: r.type, TTL: r.ttl || undefined, AliasTarget: r.alias ? { HostedZoneId: r.alias.zone_id, DNSName: String(r.alias.name).replace(/\.?$/, "."), EvaluateTargetHealth: !!r.alias.evaluate } : undefined, ResourceRecords: r.values ? r.values.map((v) => ({ Value: v })) : undefined }))] }, flags); }
+      if (op === "list-resource-record-sets") { const id = String(flags["hosted-zone-id"] || "").replace(/^\/hostedzone\//, ""); const z = zoneById(s, id); if (!z) return E404("ListResourceRecordSets", "NoSuchHostedZone", `No hosted zone found with ID: ${id}`); return J({ ResourceRecordSets: [{ Name: z[0] + ".", Type: "NS", TTL: 172800, ResourceRecords: (z[1].ns || ["ns-1536.awsdns-00.co.uk.", "ns-512.awsdns-00.net.", "ns-0.awsdns-00.com.", "ns-1024.awsdns-00.org."]).map((v) => ({ Value: v })) }, { Name: z[0] + ".", Type: "SOA", TTL: 900, ResourceRecords: [{ Value: `${(z[1].ns || ["ns-1536.awsdns-00.co.uk."])[0]} awsdns-hostmaster.amazon.com. 1 7200 900 1209600 ${z[1].soaNeg ?? 86400}` }] }, ...Object.values(z[1].records).map((r) => ({ Name: r.name + ".", Type: r.type, TTL: r.ttl || undefined, AliasTarget: r.alias ? { HostedZoneId: r.alias.zone_id, DNSName: String(r.alias.name).replace(/\.?$/, "."), EvaluateTargetHealth: !!r.alias.evaluate } : undefined, ResourceRecords: r.values ? r.values.map((v) => ({ Value: v })) : undefined }))] }, flags); }
     }
     if (svc === "ec2") {
       const vpcs = all(s, "aws_vpc").map((v) => ({ VpcId: v.out.id, CidrBlock: v.attrs.cidr_block, IsDefault: false, State: "available", Tags: tagsOf(v) }));

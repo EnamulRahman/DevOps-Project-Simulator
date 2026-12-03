@@ -220,34 +220,51 @@
     }
     const expand = (x) => { for (let i = 0; i < 5; i++) x = x.replace(/\$\(([A-Za-z_]\w*)\)|\$\{([A-Za-z_]\w*)\}/g, (_, a1, b1) => vars[a1 || b1] ?? s.env[a1 || b1] ?? ""); return x; };
     const targets = a.filter((x, i) => !x.startsWith("-") && a[i - 1] !== "-f");
-    const out = [];
-    const runT = (tg, depth = 0) => {
-      if (!(tg in rules)) return `make: *** No rule to make target '${tg}'.  Stop.`;
+    const list = targets.length ? targets : [first];
+    if (!list[0]) return fail("make: *** No targets.  Stop.", 2);
+    // flatten the recipes (sub-makes inline) into one queue we can pause when a command asks a question
+    const queue = [];
+    const add = (tg, depth) => {
+      if (!(tg in rules)) { queue.push({ err: `make${depth ? `[${depth}]` : ""}: *** No rule to make target '${tg}'.  Stop.` }); return; }
       for (let line of rules[tg]) {
         let ignore = false, silent = false;
         while (/^[-@]/.test(line)) { if (line[0] === "-") ignore = true; else silent = true; line = line.slice(1); }
         const cmd = expand(line);
-        if (!silent) out.push(cmd);
         const sub = /^make\s+(\S+)$/.exec(cmd);
-        if (sub && depth < 3) { out.push(`make[${depth + 1}]: Entering directory '${s.cwd}'`); const e = runT(sub[1], depth + 1); out.push(`make[${depth + 1}]: Leaving directory '${s.cwd}'`); if (e) return e; continue; }
-        const r = OD.execLine(s, cmd);
-        if (r.prompt) { s.pending = null; out.push(r.out || ""); return `(simulator: ${cmd.split(" ").slice(0, 3).join(" ")} wants to ask "yes?", which make can't answer here. Run that command yourself, or add -auto-approve.)`; }
-        if (r.out) out.push(r.out);
-        if (r.code) { if (ignore) { out.push(`make: [Makefile: ${tg}] Error ${r.code} (ignored)`); continue; } return `make: *** [Makefile: ${tg}] Error ${r.code}`; }
+        if (sub && depth < 3) { queue.push({ echo: cmd }, { echo: `make[${depth + 1}]: Entering directory '${s.cwd}'` }); add(sub[1], depth + 1); queue.push({ echo: `make[${depth + 1}]: Leaving directory '${s.cwd}'` }); continue; }
+        queue.push({ tg, cmd, ignore, silent });
       }
-      return null;
     };
-    const list = targets.length ? targets : [first];
-    if (!list[0]) return fail("make: *** No targets.  Stop.", 2);
-    for (const tg of list) { const e = runT(tg); if (e) { out.push(e); OD.note(s, "make"); return { out: out.join("\n"), code: 2 }; } }
+    for (const tg of list) add(tg, 0);
     OD.note(s, "make:" + list.join(","));
-    return ok(out.join("\n"));
+    return makeRun(s, queue, 0, []);
+  };
+  function makeRun(s, queue, i, out) {
+    for (; i < queue.length; i++) {
+      const q = queue[i];
+      if (q.err) { out.push(q.err); return { out: out.join("\n"), code: 2 }; }
+      if (q.echo) { out.push(q.echo); continue; }
+      if (!q.silent) out.push(q.cmd);
+      const r = OD.execLine(s, q.cmd);
+      if (r.out) out.push(r.out);
+      if (s.pending) { const inner = s.pending; s.pending = { kind: "make", prompt: inner.prompt, inner, queue, i, ignore: q.ignore, tg: q.tg }; return { out: out.join("\n"), code: 0 }; }
+      if (r.code) { if (q.ignore) { out.push(`make: [Makefile: ${q.tg}] Error ${r.code} (ignored)`); continue; } out.push(`make: *** [Makefile: ${q.tg}] Error ${r.code}`); return { out: out.join("\n"), code: 2 }; }
+    }
+    return { out: out.join("\n"), code: 0 };
+  }
+  OD.pendingHandlers.make = (s, answer, p) => {
+    const f = OD.pendingHandlers[p.inner.kind];
+    const r = f ? f(s, answer, p.inner) : OD.ok();
+    const out = [r.out || ""];
+    if (s.pending) { const inner = s.pending; s.pending = { ...p, inner, prompt: inner.prompt }; return { out: out.join("\n"), code: 0 }; }
+    if (r.code) { if (!p.ignore) { out.push(`make: *** [Makefile: ${p.tg}] Error ${r.code}`); return { out: out.join("\n"), code: 2 }; } out.push(`make: [Makefile: ${p.tg}] Error ${r.code} (ignored)`); }
+    return makeRun(s, p.queue, p.i + 1, out);
   };
 
   // ------------------------------------------------------------------ powershell (the Makefile's sleeps and check-costs.ps1)
   C.powershell = C.pwsh = (s, a) => {
     const ci = a.findIndex((x) => /^-c(ommand)?$/i.test(x)), fi = a.findIndex((x) => /^-file$/i.test(x));
-    if (ci >= 0) { const c = a.slice(ci + 1).join(" "); if (/^Start-Sleep\b/i.test(c)) return ok(""); if (/^Write-(Host|Output)\s+/i.test(c)) return ok(c.replace(/^Write-\w+\s+/i, "").replace(/^["']|["']$/g, "")); return fail(`(simulator) powershell -Command only knows Start-Sleep and Write-Host`); }
+    if (ci >= 0) { const c = a.slice(ci + 1).join(" "); if (/^Start-Sleep\b/i.test(c)) { const n = Number((/(\d+)/.exec(c) || [])[1] || 0); s.slept = (s.slept || 0) + n; return ok(""); } if (/^Write-(Host|Output)\s+/i.test(c)) return ok(c.replace(/^Write-\w+\s+/i, "").replace(/^["']|["']$/g, "")); return fail(`(simulator) powershell -Command only knows Start-Sleep and Write-Host`); }
     if (fi >= 0) {
       const p = FS.norm(s, a[fi + 1] || ""); const src = FS.read(s, p);
       if (src === null) return fail(`The argument '${a[fi + 1]}' is not recognized as the name of a script file. Check the spelling of the name, or if a path was included, verify that the path is correct and try again.`, 64);

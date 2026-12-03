@@ -22,7 +22,7 @@
   C.true = () => ok(); C.false = () => fail("");
   C.uname = (s, a) => ok(a.includes("-m") ? (s.arch === "arm64" ? "arm64" : "x86_64") : s.host === "runner" ? "Linux" : "Darwin");
   C.which = (s, a) => ok(a.map((x) => (OD.commands[x] ? `/usr/local/bin/${x}` : `${x} not found`)).join("\n"));
-  C.sleep = () => ok();
+  C.sleep = (s, a) => { const n = parseFloat(a[0]); if (Number.isNaN(n)) return fail("sleep: missing operand"); s.slept = (s.slept || 0) + n * (/m$/.test(a[0]) ? 60 : /h$/.test(a[0]) ? 3600 : 1); return ok(); };
   // test / [ ] / [[ ]]: string and file tests, =~ regex
   const testExpr = (s, w) => {
     if (!w.length) return false;
