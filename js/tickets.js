@@ -75,6 +75,7 @@
       return r;
     }
     if (step.f) { FS.write(s, `${OD.ROOT}/${step.f}`, step.c); return { out: "", code: 0 }; }
+    if (step.h) { FS.write(s, `${OD.HOME}/${step.h}`, step.c); return { out: "", code: 0 }; } // a file in your home folder, outside the repo
     if (step.fn) { step.fn(s); return { out: "", code: 0 }; }
     return { out: "", code: 0 };
   };

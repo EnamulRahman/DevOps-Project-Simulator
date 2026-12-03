@@ -299,14 +299,14 @@ Service ready.`;
     const ab = $("#ansb"); if (ab) ab.onclick = () => { if (nh < 3 && !confirm("Reveal the full answer? (You still get the XP.)")) return; P.answers[t.id] = true; save(); guidePanel(); };
     $$("#guide [data-copy]").forEach((x) => (x.onclick = async () => { const v = x.dataset.copy; try { await navigator.clipboard.writeText(v); flash("Copied ✂️"); } catch { flash("Couldn't copy: select it by hand."); } }));
     $$("#guide [data-run]").forEach((x) => (x.onclick = () => { exec(x.dataset.run); if (!isWide()) setPane("term"); }));
-    $$("#guide [data-put]").forEach((x) => (x.onclick = () => { const st = OD.solutionOf(t, world(t).s)[Number(x.dataset.put)]; FS.write(world(t).s, `${OD.ROOT}/${st.f}`, st.c); openFile(`${OD.ROOT}/${st.f}`); afterChange(); flash(`Wrote ${st.f}. Read it through before you run anything!`); if (!isWide()) setPane("code"); }));
+    $$("#guide [data-put]").forEach((x) => (x.onclick = () => { const st = OD.solutionOf(t, world(t).s)[Number(x.dataset.put)]; const fp = st.h ? `${OD.HOME}/${st.h}` : `${OD.ROOT}/${st.f}`; FS.write(world(t).s, fp, st.c); if (st.f) openFile(fp); afterChange(); flash(`Wrote ${st.f || "~/" + st.h}. Read it through before you run anything!`); if (!isWide()) setPane("code"); }));
   }
   function answerHtml(t, s) {
     const steps = OD.solutionOf(t, s);
     let n = 0;
     return `<ol class="ans">${steps.map((st, i) => {
-      if (typeof st === "string") { if (st === "yes") return `<li><span class="dim">Type</span> <code>yes</code> <span class="dim">when Terraform asks</span> <button class="mini" data-run="yes">▶</button></li>`; n++; return `<li><code class="cmd">$ ${esc(st)}</code> <button class="mini" data-run="${esc(st)}" title="Run it in the terminal">▶</button><button class="mini" data-copy="${esc(st)}" title="Copy">⧉</button></li>`; }
-      if (st.f) return `<li class="af"><div class="afh">📝 <b>${esc(st.f)}</b><span class="sp"></span><button class="mini" data-put="${i}" title="Write this into the file (overwrites it)">Put in file</button><button class="mini" data-copy="${esc(st.c)}">⧉ Copy</button></div><pre>${esc(st.c)}</pre></li>`;
+      if (typeof st === "string") { if (st === "yes") return `<li><span class="dim">Type</span> <code>yes</code> <span class="dim">when Terraform asks</span> <button class="mini" data-run="yes">▶</button></li>`; n++; const asks = /(^|&&\s*|;\s*)terraform( -chdir=\S+)? (apply|destroy)(?!.*-auto-approve)|^make apply/.test(st) && !/\.tfplan$|tfplan$/.test(st); return `<li><code class="cmd">$ ${esc(st)}</code> <button class="mini" data-run="${esc(st)}" title="Run it in the terminal">▶</button><button class="mini" data-copy="${esc(st)}" title="Copy">⧉</button>${asks ? `<br><span class="dim">…then read the plan and type</span> <code>yes</code> <button class="mini" data-run="yes">▶</button>` : ""}</li>`; }
+      if (st.f || st.h) return `<li class="af"><div class="afh">📝 <b>${esc(st.f || "~/" + st.h)}</b>${st.h ? ' <span class="dim">(in your home folder, not the repo)</span>' : ""}<span class="sp"></span><button class="mini" data-put="${i}" title="Write this into the file (overwrites it)">Put in file</button><button class="mini" data-copy="${esc(st.c)}">⧉ Copy</button></div><pre>${esc(st.c)}</pre></li>`;
       if (st.todo) return `<li>In the 🌐 <b>Preview</b> tab (${esc(st.url)}), add a todo: <i>${esc(st.todo)}</i></li>`;
       return "";
     }).join("")}</ol>${n ? "" : ""}`;
