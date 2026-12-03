@@ -267,8 +267,8 @@
     const [area, act, arg] = pos;
     const g = G(s);
     if (!area || area === "help") return ok("Work seamlessly with GitHub from the command line.\n\n  gh pr create     open a pull request for the current branch\n  gh pr checks     see CI results for your PR\n  gh pr merge      merge it (--squash --delete-branch)\n  gh pr list|view\n  gh run list      recent CI runs\n  gh run view ID   one run (--log-failed for the error)\n  gh secret list|set");
-    if (area === "auth") return ok("github.com\n  ✓ Logged in to github.com account dev-listly (keyring)\n  - Active account: true\n  - Token scopes: 'gist', 'read:org', 'repo', 'workflow'");
-    if (area === "repo") return ok(`${OD.ORG}/${OD.REPO}\nA simple todo app built with Next.js and SQLite\n\nhttps://github.com/${OD.ORG}/${OD.REPO}`);
+    if (area === "auth") return ok("github.com\n  ✓ Logged in to github.com account EnamulRahman (keyring)\n  - Active account: true\n  - Token scopes: 'gist', 'read:org', 'repo', 'workflow'");
+    if (area === "repo") return ok(`${OD.ORG}/${OD.REPO}\n${OD.TRACK === "eks" ? "Memos deployed on AWS EKS with Terraform, Helm, ArgoCD, HTTPS and automatic DNS" : "Memos on AWS ECS Fargate, provisioned with Terraform and deployed via GitHub Actions"}\n\nhttps://github.com/${OD.ORG}/${OD.REPO}`);
     if (area === "pr") {
       if (act === "create") {
         const br = g.branch;

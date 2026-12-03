@@ -7,14 +7,15 @@
   // ------------------------------------------------------------------ constants for the fictional company
   OD.ACCT = "111122223333";
   OD.REGION = "eu-west-2";
-  OD.ORG = "listly";
-  OD.REPO = "todo";
-  OD.REPO_URL = "https://github.com/listly/todo.git";
-  OD.ZONE = "lab.listly.dev";
-  OD.HOST = "todo.lab.listly.dev";
+  // Defaults; OD.setTrack (below) replaces these with the chosen portal's real values.
+  OD.ORG = "EnamulRahman";
+  OD.REPO = "memos-aws-infra";
+  OD.REPO_URL = "https://github.com/EnamulRahman/memos-aws-infra.git";
+  OD.ZONE = "myegh.com";
+  OD.HOST = "tm.myegh.com";
   OD.ECR = `${OD.ACCT}.dkr.ecr.${OD.REGION}.amazonaws.com`;
   OD.HOME = "/home/dev";
-  OD.ROOT = "/home/dev/todo";
+  OD.ROOT = "/home/dev/memos-aws-infra";
   // The two portals. Each one is your real project: same account, regions, names and domains.
   OD.TRACKS = {
     ecs: { ACCT: "313549093322", REGION: "eu-west-1", ORG: "EnamulRahman", REPO: "memos-aws-infra", ZONE: "myegh.com", ZONES: ["myegh.com"], HOST: "tm.myegh.com", ROOT: "/home/dev/memos-aws-infra" },
@@ -172,10 +173,6 @@
       pending: null, jobs: [], log: [],
     };
     return s;
-  };
-  OD.addAppFiles = (s, overrides = {}) => {
-    const files = { ...OD.APP_FILES, ...overrides };
-    for (const [rel, c] of Object.entries(files)) if (c !== null) OD.fs.write(s, `${OD.ROOT}/${rel}`, c);
   };
 
   // ------------------------------------------------------------------ the command runner
@@ -335,19 +332,6 @@
     return { error: 6, msg: `curl: (6) Could not resolve host: ${url.hostname}` };
   };
 
-  // The TODO app's HTTP behaviour, given a running instance description.
-  // inst = { store, version, css, public }
-  OD.appResponse = (s, inst, url) => {
-    const p = url.pathname;
-    if (p.startsWith("/_next/static/")) return inst.css ? { status: 200, type: "text/css", body: "/* tailwind */ .todo{...}" } : { status: 404, type: "text/html", body: "404: This page could not be found." };
-    if (p === "/favicon.ico") return { status: 200, type: "image/x-icon", body: "(icon)" };
-    if (/\.svg$/.test(p)) return inst.public ? { status: 200, type: "image/svg+xml", body: "<svg/>" } : { status: 404, type: "text/html", body: "404: This page could not be found." };
-    if (p !== "/") return { status: 404, type: "text/html", body: "404: This page could not be found." };
-    const store = s.stores[inst.store] || { todos: [] };
-    const items = store.todos.map((t) => `<li>${t.done ? "✓ " : ""}${OD.esc(t.title)}</li>`).join("");
-    return { status: 200, type: "text/html; charset=utf-8", app: inst, body: `<!DOCTYPE html><html lang="en"><head><meta charSet="utf-8"/><link rel="stylesheet" href="/_next/static/css/app.css"/><title>Todo App</title></head><body class="min-h-full flex flex-col"><main><h1>Todos</h1><form><input name="title" placeholder="What needs to be done?"/><button>Add</button></form><ul>${items || "<p>Nothing to do yet. Add your first task above.</p>"}</ul><footer>devops-todo v${inst.version}</footer></main></body></html>` };
-  };
-  OD.appVersion = (files) => { try { return JSON.parse(files["package.json"] || "{}").version || "0.0.0"; } catch { return "0.0.0"; } };
 
   // A tiny "event log" the grader can inspect (e.g. "did you look at the app?")
   OD.note = (s, k) => { if (!s.log.includes(k)) s.log.push(k); };

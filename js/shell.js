@@ -129,7 +129,7 @@
   C.cp = copyMove(false); C.mv = copyMove(true);
   C.code = (s, a) => {
     const t = a.find((x) => !x.startsWith("-"));
-    if (!t || t === ".") return ok("(VS Code is already open on ~/todo, on the left. Click a file to edit it.)");
+    if (!t || t === ".") return ok(`(VS Code is already open on ~/${OD.REPO}, on the left. Click a file to edit it.)`);
     const p = FS.norm(s, t);
     if (FS.isDir(s, p)) return ok(`(Folder ${t} is in the Explorer.)`);
     if (!FS.isDir(s, FS.parent(p))) return fail(`code: the folder ${FS.parent(p).replace(OD.ROOT, ".")} doesn't exist yet. Make it first: mkdir -p ${OD.rel(FS.parent(p))}`);
@@ -260,7 +260,7 @@
   OD.resolvers.push((s, url) => {
     if (!["localhost", "127.0.0.1", "0.0.0.0"].includes(url.hostname)) return null;
     const port = Number(url.port || 80);
-    if (s.local.server && s.local.server.port === port) return OD.appResponse(s, { store: "local", version: OD.appVersion(OD.fs.snapshot(s)), css: true, public: true, where: "laptop" }, url);
+    if (s.local.server && s.local.server.port === port) return OD.memosResponse(s, { where: "laptop" }, url);
     return null;
   });
 

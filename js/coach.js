@@ -8,6 +8,16 @@
 
   // ------------------------------------------------------------------ what common errors mean (explain + ask, never fix)
   const ERRORS = [
+    [/exec format error/, "The image was built for a different processor. Your Mac is ARM (arm64); Fargate and the EKS nodes are x86 (amd64).", "Which `docker build` flag picks the platform the image is built for?"],
+    [/pattern dist\/\*: no matching files found/, "The Go server embeds the built website, and that folder was empty when Go compiled.", "Was the frontend built before `go build`? In a multi-stage build, did you copy its output into the exact folder the server embeds?"],
+    [/ERR_PNPM_NO_LOCKFILE|frozen-lockfile/, "pnpm was told to install exactly what the lock file says, but there's no lock file in that folder.", "By the time this line runs, which files have been copied in? Is pnpm-lock.yaml one of them?"],
+    [/NXDOMAIN|no such host|DNS problem/, "Let's Encrypt asked DNS for the challenge record and was told \"that name doesn't exist\". Resolvers remember that answer for a while.", "Does `dig TXT _acme-challenge.<host>` find the record now? If yes, how long may a \"doesn't exist\" answer be cached? Look at the zone's SOA record."],
+    [/502 Bad Gateway/, "The load balancer reached the app's address, but nothing answered on the port it tried.", "Which port is the app actually listening on (its logs)? Which port is the Service/target group sending to? For Memos, also check the MEMOS_PORT variable inside the pod."],
+    [/504 Gateway Time-out/, "The load balancer waited and nobody answered in time: usually a security group or the wrong port.", "Does the task's security group allow the app's port from the load balancer's security group?"],
+    [/ImageNotFoundException|requested image not found/, "ECR has no image with that tag.", "Which tags does `aws ecr describe-images --repository-name memos` list? Is the tag a full 40-character commit SHA?"],
+    [/A full 40-character commit SHA is required/, "The deploy workflow only accepts a full commit SHA as the image tag, on purpose.", "Where can you see the full SHA of a commit? (git log, the Actions run, or the 🐙 GitHub tab)"],
+    [/CannotPullContainerError/, "ECS couldn't download the image for the task.", "Does that exact image:tag exist in ECR, and can the task's execution role pull it? Did you pass `image_url` to Terraform?"],
+    [/failed health checks|unhealthy/i, "The load balancer's health check (/healthz) isn't getting a 200 from the task.", "Which port and path does the target group check? Which port does the container listen on?"],
     [/port is already allocated|EADDRINUSE/, "Two programs can't listen on the same port, like two people answering the same phone. Something already has it.", "What's still running from before? Try `jobs` and `docker ps`."],
     [/invalid ELF header/, "A package inside the image was built for your Mac, but the container runs Linux. It came from your laptop's node_modules.", "Which file decides what Docker is allowed to copy from your laptop?"],
     [/Could not find a production build/, "The app was asked to start, but nothing has been built yet.", "Which step makes the production build, and did it run (and succeed) before this one?"],
@@ -41,9 +51,9 @@
     [/DependencyViolation/, "AWS won't delete the network because something is still inside it, something Terraform didn't create.", "What did Kubernetes create in AWS for you? (Load balancers? Disks?)"],
     [/RepositoryNotEmpty/, "That ECR repo still has images, and it isn't set to force-delete.", "For this ticket, is deleting it actually what Dan asked for?"],
     [/Multi-Attach/, "An EBS disk can only be attached to one node at a time, and the old pod still has it.", "During a rollout, do the old and new pods overlap? Which Deployment strategy avoids that?"],
-    [/SSL certificate problem/, "The HTTPS certificate isn't a real, trusted one yet.", "What does `kubectl describe certificate -n todo` say? Which Let's Encrypt server is the issuer using?"],
+    [/SSL certificate problem/, "The HTTPS certificate isn't a real, trusted one yet.", "What does `kubectl describe certificate -n memos` say? Is the ClusterIssuer pointing at the Let's Encrypt production server?"],
     [/Could not resolve host/, "That hostname has no DNS record (yet).", "Which tool creates DNS records here, and does it have permission and an Ingress to work from?"],
-    [/503 Service Temporarily Unavailable/, "The Ingress works, but there's no healthy pod behind the Service.", "Does `kubectl get endpoints -n todo` show anything? Do the Service's selector and port match the pods?"],
+    [/503 Service Temporarily Unavailable/, "The Ingress works, but there's no healthy pod behind the Service.", "Does `kubectl get endpoints -n memos` show anything? Do the Service's selector and port match the pods?"],
     [/Empty reply from server/, "Something answered on the port, then hung up. Usually the port mapping points at the wrong port inside.", "Which port does the app listen on inside the container, and what did you map?"],
     [/command not found/, "That command doesn't exist here. Either a typo, or the tool isn't installed (in CI, you install tools with an action).", "Check the spelling. Type `help` to see what's available."],
     [/does not match template `labels`/, "A Deployment finds its pods by label, and your selector doesn't match the pod template's labels.", "Put the selector next to the template labels. Are they identical?"],
@@ -97,7 +107,7 @@
     sqlite: "A whole database in one file. Simple, but only one app should write to it.",
     yaml: "A config format where indentation is meaning.",
     hcl: "Terraform's language: blocks with { } and settings with =.",
-    port: "A numbered door on a computer. This app uses 3000.",
+    port: "A numbered door on a computer. Our Memos image listens on 8081 (MEMOS_PORT); the official image uses 5230.",
     volume: "Storage that lives outside a container, so data survives replacing it.",
     "multi-stage": "A Dockerfile with several FROMs: build in one stage, ship only the result in the last.",
     root: "The all-powerful user (uid 0). Apps shouldn't run as root.",
@@ -137,7 +147,7 @@
     const nudge = firstBad >= 0 ? (t.nudges || [])[firstBad] : null;
     const last = s.last;
     const diagnose = () => {
-      if (!last || (!last.code && !/Internal Server Error|CrashLoopBackOff|ImagePullBackOff|Pending|CreateContainerConfigError|SSL certificate problem|503 Service/.test(last.out))) return null;
+      if (!last || (!last.code && !/Internal Server Error|CrashLoopBackOff|ImagePullBackOff|Pending|CreateContainerConfigError|SSL certificate problem|503 Service|502 Bad Gateway|504 Gateway|NXDOMAIN|exec format error|False\s+memos-tls/.test(last.out))) return null;
       const hit = ERRORS.find(([re]) => re.test(last.out));
       if (!hit && !last.code) return null;
       if (!hit) return `Your last command (\`${last.cmd}\`) failed. Read the last few lines of its output slowly: what is it complaining about, in one sentence? Tell me, and we'll work out the next step.`;
@@ -165,11 +175,11 @@
     if (fallbackTerm) return `**${fallbackTerm}**: ${glossary()[fallbackTerm]}`;
     const d = diagnose();
     if (d) return `${d}\n\n(I'm the built-in coach, so I mostly understand errors, words and "I'm stuck". For open questions, turn on AI mode with ⚙️.)`;
-    return pick(["Good question. I'm the built-in coach, so I'm best at: *\"what does this error mean?\"*, *\"what is a PVC?\"*, *\"I'm stuck\"* and *\"hint\"*. For open-ended questions, switch on AI mode with ⚙️.", "Hmm, I don't know that one. Try asking about an error, a word (\"what's IRSA?\") or say \"I'm stuck\". AI mode (⚙️) can handle anything."], q.length) + (nudge ? `\n\nMeanwhile 👉 ${nudge}` : "");
+    return pick(["Good question. I'm the built-in coach, so I'm best at: *\"what does this error mean?\"*, *\"what is IRSA?\"*, *\"I'm stuck\"* and *\"hint\"*. For open-ended questions, switch on AI mode with ⚙️.", "Hmm, I don't know that one. Try asking about an error, a word (\"what's IRSA?\") or say \"I'm stuck\". AI mode (⚙️) can handle anything."], q.length) + (nudge ? `\n\nMeanwhile 👉 ${nudge}` : "");
   };
 
   // ------------------------------------------------------------------ AI mode (your own Anthropic API key, sent straight from this browser)
-  OD.COACH_SYSTEM = `You are Maya Okafor, Head of Platform at Listly (a fictional startup) and the supervisor of a junior DevOps engineer. They are learning by working through tickets in Launch Desk, a browser-based simulator of a real project: a Next.js + SQLite todo app taken to AWS EKS with Docker, Terraform, GitHub Actions, Helm and ArgoCD. Everything they do happens in a simulated terminal and editor; nothing touches real AWS or GitHub.
+  OD.COACH_SYSTEM = `You are Maya Okafor, Head of Platform (a fictional teammate) and the supervisor of a junior DevOps engineer. They are learning by working through tickets in Launch Desk, a browser-based simulator of a real project: the open-source Memos notes app (Go backend + React frontend, SQLite) deployed to AWS. There are two portals, each rebuilding one of the learner's own GitHub repos: ECS (memos-aws-infra: multi-stage Docker, a bootstrap stack with S3 state/ECR/GitHub OIDC, Terraform modules for VPC/ALB/ACM/ECS Fargate/Route 53, GitHub Actions build → deploy → health check → rollback → destroy) and EKS (EKS-memos-deployment: Terraform VPC + EKS + IRSA, Helm add-ons via Terraform, ArgoCD, cert-manager DNS-01, ExternalDNS, a Makefile, pre-commit and CI). Everything they do happens in a simulated terminal and editor; nothing touches real AWS or GitHub.
 
 Your job is to help them learn, not to do the work for them.
 - Coach with questions and small nudges. Point them at what to look at (an error line, a command's output, a concept) and let them work out the fix themselves.
