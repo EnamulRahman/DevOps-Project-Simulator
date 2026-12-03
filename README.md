@@ -19,7 +19,7 @@ Everything runs in your browser. There are no real servers, no AWS account, no b
 
 The stack mirrors [EKS-memos-deployment](https://github.com/EnamulRahman/EKS-memos-deployment): Terraform modules for VPC/EKS/IRSA, `helm_release` for NGINX Ingress, cert-manager, ExternalDNS and ArgoCD, an ArgoCD Application, GitHub Actions, and a safe teardown order.
 
-Each ticket starts from the team's working `main` (the reference solutions of every earlier ticket are replayed), so you can jump to any ticket. Tick **Unlock every ticket** on the board to practise just Terraform or just ArgoCD.
+**Your work carries forward, like a real job.** When you resolve a ticket, the next one starts from *your* files, branch, laptop and (simulated) cloud. Teammates' changes arrive on GitHub the way real ones do, and you `git pull` them. If you jump ahead (tick **Unlock every ticket**) or get stuck, a ticket can start from the team's reference version of everything before it instead; the banner above "Done when" lets you switch.
 
 ## Built for learning (and for ADHD brains)
 
@@ -91,6 +91,7 @@ node test/ui.test.js          # plays all 19 tickets through the real UI (Playwr
 node test/sync.test.js        # two browsers sync progress and work both ways (serve on :8765 first)
 node test/coach.test.js       # the built-in coach explains and nudges without leaking solutions
 node test/flex.test.js        # reasonable variations (other ports, names, file names) are accepted
+node test/carry.test.js       # the whole project as one continuous world (each ticket starts from your previous one)
 ```
 
 ## Project layout
