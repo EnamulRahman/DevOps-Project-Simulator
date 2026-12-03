@@ -1223,7 +1223,7 @@
       const U = unknownSet(ch);
       const oc = outputChanges(ev, ref.st.outputs, U, false);
       if (!ch.length) {
-        if (sub === "plan") { OD.note(s, "tf-plan:" + OD.rel(dir)); if (flags["detailed-exitcode"]) return ok(`${refresh}\n\n\x1bgNo changes.\x1b0 Your infrastructure matches the configuration.`); }
+        if (sub === "plan") { OD.note(s, "tf-plan:" + OD.rel(dir)); if (flags.out) { d.plans = d.plans || {}; d.plans[flags.out] = { ch: [], vars, opts: evOpts, serial: ref.st.serial }; FS.write(s, FS.norm(s, flags.out, dir), "(binary plan file: terraform show " + flags.out + " to read it)\n"); } if (flags["detailed-exitcode"]) return ok(`${refresh}\n\n\x1bgNo changes.\x1b0 Your infrastructure matches the configuration.`); }
         if (sub === "apply" && oc) { ref.st.outputs = ev.outputs; ref.st.serial++; ref.save(ref.st); }
         return ok(`${refresh}\n\n\x1bgNo changes.\x1b0 Your infrastructure matches the configuration.\n\nTerraform has compared your real infrastructure against your configuration\nand found no differences, so no changes are needed.${sub === "apply" ? `\n\n\x1bgApply complete! Resources: 0 added, 0 changed, 0 destroyed.\x1b0${Object.keys(ev.outputs).length ? "\n\n\x1bgOutputs:\x1b0\n\n" + Object.entries(ev.outputs).map(([k, v]) => `${k} = ${show(v, null, 0)}`).join("\n") : ""}` : ""}`);
       }

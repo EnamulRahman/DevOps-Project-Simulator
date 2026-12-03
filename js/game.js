@@ -58,7 +58,7 @@
   async function loadSaved() { for (const k of ls.keys()) if (k.startsWith("launchdesk.w.")) { try { savedRaw[k.slice(13)] = await unzip(ls.get(k)); } catch { /* ignore broken */ } } }
 
   // ------------------------------------------------------------------ rendering helpers
-  const ansi = (txt) => esc(txt).replace(/\x1bg([\s\S]*?)\x1b0/g, '<span class="g">$1</span>').replace(/\x1br([\s\S]*?)\x1b0/g, '<span class="r">$1</span>').replace(/\x1b[gr0]/g, "");
+  const ansi = (txt) => esc(txt).replace(/\x1bg([\s\S]*?)\x1b0/g, '<span class="g">$1</span>').replace(/\x1br([\s\S]*?)\x1b0/g, '<span class="r">$1</span>').replace(/\x1by([\s\S]*?)\x1b0/g, '<span class="y">$1</span>').replace(/\x1b[a-z0]/g, "");
   const person = (k) => OD.PEOPLE[k];
   const prio = (p) => `<span class="prio prio-${p.toLowerCase()}">${p}</span>`;
   const app = $("#app");

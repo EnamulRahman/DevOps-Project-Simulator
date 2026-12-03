@@ -433,12 +433,9 @@
   // The memos container, given its image and task-definition environment.
   OD.memosRuntime = (s, image, env) => {
     const img = OD.imageFromRegistry ? OD.imageFromRegistry(s, image) : null;
-    if (!img) return { port: Number((env || {}).MEMOS_PORT) || 8081, arch: "amd64", crash: null, logs: [] };
-    const cfg = img.config || {};
-    const allEnv = { ...(cfg.env || {}), ...(env || {}) };
-    const port = Number(allEnv.MEMOS_PORT) || 8081;
-    const r = OD.imageBoot ? OD.imageBoot(s, img, allEnv) : { crash: null, logs: [] };
-    return { port, arch: img.arch || "amd64", crash: r.crash, logs: r.logs || [], img };
+    if (!img) return { port: 8081, arch: "amd64", crash: null, logs: [], frontend: true };
+    const r = OD.imageBoot(s, img, env || {});
+    return { port: r.port, arch: img.arch === "multi" ? "multi" : img.arch || "amd64", crash: r.crash, logs: r.logs || [], img, frontend: r.frontend !== false };
   };
 
   OD.ecsServiceState = (s, svc) => {
@@ -469,7 +466,7 @@
     const env = Object.fromEntries((c.environment || []).map((x) => [x.name, x.value]));
     const rt = OD.memosRuntime(s, img, env);
     const wantArch = ((a.runtime_platform || [])[0] || {}).cpu_architecture === "ARM64" ? "arm64" : "amd64";
-    if (rt.arch !== wantArch) return fail("EssentialContainerExited", "Essential container in task exited", { exit: 255, log: "exec /usr/local/bin/memos: exec format error", why: "arch" });
+    if (rt.arch !== "multi" && rt.arch !== wantArch) return fail("EssentialContainerExited", "Essential container in task exited", { exit: 255, log: "exec /usr/local/bin/memos: exec format error", why: "arch" });
     if (rt.crash) return fail("EssentialContainerExited", "Essential container in task exited", { exit: 1, log: rt.crash, why: "crash" });
     out.logs = rt.logs;
     // the load balancer's health checks
@@ -484,7 +481,7 @@
       if (!sgAllows(s, albSgs, "egress", hcPort, { sgs })) { state = "unhealthy"; reason = "Target.Timeout"; }
       else if (!sgAllows(s, sgs, "ingress", hcPort, { sgs: albSgs })) { state = "unhealthy"; reason = "Target.Timeout"; }
       else if (rt.port !== hcPort) { state = "unhealthy"; reason = "Target.FailedHealthChecks"; out.refused = { listen: rt.port, hc: hcPort }; }
-      else { const code = hc.path && hc.path !== "/" && hc.path !== "/healthz" && !/^\/api/.test(hc.path) ? 404 : 200; const okm = String(hc.matcher || "200").split(",").some((r) => { const [lo, hi] = r.split("-").map(Number); return hi ? code >= lo && code <= hi : code === lo; }); if (!okm) { state = "unhealthy"; reason = "Target.ResponseCodeMismatch"; out.hcCode = code; } }
+      else { const code = OD.memosResponse(s, { frontend: rt.frontend }, new URL("http://x" + (hc.path || "/"))).status; const okm = String(hc.matcher || "200").split(",").some((r) => { const [lo, hi] = r.split("-").map(Number); return hi ? code >= lo && code <= hi : code === lo; }); if (!okm) { state = "unhealthy"; reason = "Target.ResponseCodeMismatch"; out.hcCode = code; } }
       out.targets.push({ tg, state, reason, port: Number(lb.container_port), hcPort, alb });
       if (state !== "healthy") { out.problems.push({ code: "ELBHealthCheck", msg: `Task failed ELB health checks in (target-group ${tg.out.arn})`, reason }); out.stopped = `Task failed ELB health checks in (target-group ${tg.out.arn})`; }
     }
@@ -496,6 +493,7 @@
   // ------------------------------------------------------------------ the memos web app
   OD.memosResponse = (s, inst, url) => {
     const p = url.pathname;
+    if (inst.frontend === false && !p.startsWith("/api/") && p !== "/healthz") return { status: 404, type: "text/plain", body: "404 page not found" };
     if (p === "/healthz") return { status: 200, type: "text/plain; charset=UTF-8", body: "Service ready.", app: inst };
     if (p === "/" || p === "/explore" || p.startsWith("/auth") || p.startsWith("/m/")) return { status: 200, type: "text/html; charset=UTF-8", app: { ...inst, memos: true }, body: `<!doctype html><html lang="en"><head><meta charset="UTF-8"/><title>Memos</title></head><body><div id="root"></div><script type="module" src="/assets/index.js"></script></body></html>` };
     if (p.startsWith("/assets/")) return { status: 200, type: "application/javascript", body: "/* memos frontend */" };

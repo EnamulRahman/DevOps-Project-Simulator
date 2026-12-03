@@ -28,7 +28,7 @@
   OD.zoneId = (z) => "Z0" + (OD.hash(z) + OD.hash("z" + z)).toUpperCase().slice(0, 18);
 
   // ------------------------------------------------------------------ helpers
-  OD.human = (mb) => (mb >= 1000 ? `${(mb / 1000).toFixed(2)}GB` : `${Math.round(mb)}MB`);
+  OD.human = (mb) => (mb >= 1000 ? `${(mb / 1000).toFixed(2)}GB` : mb >= 100 ? `${Math.round(mb)}MB` : `${mb.toFixed(1)}MB`);
   OD.table = (rows, gap = 3) => {
     const w = [];
     rows.forEach((r) => r.forEach((c, i) => { w[i] = Math.max(w[i] || 0, String(c).length); }));
@@ -153,7 +153,7 @@
       v: 1, host: opts.host || "macbook", user: "dev", cwd: opts.cwd || OD.ROOT, files: {}, dirs: {}, env: { HOME: OD.HOME, USER: "dev" }, history: [],
       arch: opts.arch || "arm64", // Apple-silicon laptop. CI runners and EKS nodes are amd64.
       local: { deps: false, built: false, standalone: false, server: null, data: [] },
-      stores: { local: { todos: [] } },
+      stores: { local: { memos: [] } },
       docker: { images: [], containers: [], volumes: {}, logins: {}, n: 0 },
       git: { branch: "main", head: { main: null }, index: null, commits: {}, remote: { main: null }, blobs: {}, prs: [], protect: !!opts.protect, user: "dev" },
       gh: { secrets: opts.secrets || [], runs: [], vars: {} },
@@ -191,7 +191,8 @@
     if (asg && !args.length) { s.env[asg[1]] = asg[2]; return OD.ok(); }
     if (cmd === "sudo") { if (!args.length) return OD.fail("usage: sudo command"); [cmd, ...args] = args; }
     const f = Object.hasOwn(OD.commands, cmd) ? OD.commands[cmd] : null;
-    if (!f) return OD.fail(`zsh: command not found: ${cmd}`, 127);
+    if (s.host === "runner" && s.tools && s.tools[cmd] === false) return OD.fail(`/home/runner/work/_temp/run.sh: line 1: ${cmd}: command not found`, 127);
+    if (!f) return OD.fail(s.host === "runner" ? `/home/runner/work/_temp/run.sh: line 1: ${cmd}: command not found` : `zsh: command not found: ${cmd}`, 127);
     try { return f(s, args, { stdin, words }) || OD.ok(); } catch (e) { return OD.fail(`${cmd}: internal simulator error: ${e.message}`); }
   }
 

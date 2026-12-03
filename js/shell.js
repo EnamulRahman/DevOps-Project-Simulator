@@ -276,7 +276,8 @@
     if (r.app) OD.note(s, "visited:" + (r.app.where || "?"));
     const fmt = flags.w || flags["write-out"];
     let body = flags.I || flags.head ? "" : r.body;
-    const head = `HTTP/${url.startsWith("https") ? "2" : "1.1"} ${r.status} ${{ 200: "OK", 301: "Moved Permanently", 302: "Found", 308: "Permanent Redirect", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout" }[r.status] || ""}${r.headers && r.headers.location ? `\nlocation: ${r.headers.location}` : ""}\ncontent-type: ${r.type || "text/html"}${r.app && !r.app.memos && !r.app.ecs ? "\nx-powered-by: Next.js" : ""}${r.server ? `\nserver: ${r.server}` : ""}`;
+    const h2 = url.startsWith("https");
+    const head = `HTTP/${h2 ? "2" : "1.1"} ${r.status}${h2 ? "" : " "}${h2 ? "" : { 200: "OK", 301: "Moved Permanently", 302: "Found", 308: "Permanent Redirect", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout" }[r.status] || ""}${r.headers && r.headers.location ? `\nlocation: ${r.headers.location}` : ""}\ncontent-type: ${r.type || "text/html"}${r.server ? `\nserver: ${r.server}` : ""}`;
     if (flags.I || flags.head) body = head;
     else if (flags.i) body = head + "\n\n" + body;
     if (flags.o || flags.output) body = "";

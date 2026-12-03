@@ -10,7 +10,10 @@
     alpine: { size: 161, os: "alpine 3.21.2", shell: true, node: true, vulns: { CRITICAL: 0, HIGH: 0, MEDIUM: 1 } },
     distroless: { size: 138, os: "debian 12.8", shell: false, node: true, vulns: { CRITICAL: 0, HIGH: 0, MEDIUM: 2 } },
     ubuntu: { size: 78, os: "ubuntu 24.04", shell: true, node: false, vulns: { CRITICAL: 0, HIGH: 1, MEDIUM: 12 } },
+    golang: { size: 263, os: "alpine 3.22.2", shell: true, node: false, vulns: { CRITICAL: 0, HIGH: 1, MEDIUM: 4 } },
+    bare: { size: 7.8, os: "alpine 3.21.5", shell: true, node: false, vulns: { CRITICAL: 0, HIGH: 0, MEDIUM: 0 } },
   };
+  const ROOTONLY = () => ({ users: { root: 0 }, groups: { root: 0 } });
   OD.baseInfo = (ref) => {
     const r = String(ref).toLowerCase();
     let m = /^(?:docker\.io\/)?(?:library\/)?node(?::([\w.-]+))?$/.exec(r);
@@ -22,14 +25,17 @@
     }
     m = /^gcr\.io\/distroless\/nodejs(\d+)-debian\d+(?::[\w.-]+)?$/.exec(r);
     if (m) return { ...BASES.distroless, kind: "distroless", ref, nodeVersion: Number(m[1]), eol: Number(m[1]) < 20, users: { root: 0, nonroot: 65532 }, groups: { root: 0, nonroot: 65532 } };
+    m = /^(?:docker\.io\/)?(?:library\/)?golang:(\d+\.\d+)(?:\.\d+)?(-alpine[\d.]*)?$/.exec(r);
+    if (m) return { ...BASES.golang, ...(m[2] ? {} : { size: 852, os: "debian 12.12" }), kind: m[2] ? "alpine" : "ubuntu", ref: r.replace(/^(docker\.io\/)?(library\/)?/, ""), nodeVersion: 0, goVersion: m[1], ...ROOTONLY() };
+    m = /^(?:docker\.io\/)?(?:library\/)?alpine(?::([\w.-]+))?$/.exec(r);
+    if (m) return { ...BASES.bare, kind: "alpine", ref: `alpine:${m[1] || "latest"}`, nodeVersion: 0, ...ROOTONLY() };
     if (/^(ubuntu|debian)(:[\w.-]+)?$/.test(r)) return { ...BASES.ubuntu, kind: "ubuntu", ref, nodeVersion: 0, users: { root: 0 }, groups: { root: 0 } };
     return null;
   };
 
   // sizes (MB) for the things that end up in an image
   const SIZE = { nm_full: 486, nm_prod: 231, nm_traced: 41, next: 88, standalone: 0, static: 3, server: 0.01, file: 0, data: 0.1, dir: 0 };
-  let buildCfg = { ok: true, standalone: false }; // next.config.ts of the current build context
-  const entrySize = (e) => (e.kind === "nm" ? SIZE["nm_" + e.mode] : e.kind === "next" && e.serverOnly ? 9 : e.kind ? SIZE[e.kind] || 0 : (e.len || 0) / 1e6);
+  const entrySize = (e) => (e.mb != null ? e.mb : e.kind === "nm" ? SIZE["nm_" + e.mode] : e.kind === "next" && e.serverOnly ? 9 : e.kind ? SIZE[e.kind] || 0 : (e.len || 0) / 1e6);
 
   // ------------------------------------------------------------------ .dockerignore
   OD.ignoreMatcher = (txt) => {
@@ -42,21 +48,19 @@
   };
 
   // Build context: real files from the folder + the "big" things that live on your laptop but not in git.
+  // The memos source tree is trimmed in the simulator, so its real weight (31 MB) is added as virtual folders.
   function context(s, dir) {
     const files = {};
     for (const f of FS.walk(s, dir)) files[f.slice(dir.length + 1)] = s.files[f];
     const virt = {};
-    if (dir === OD.ROOT) {
-      if (s.local.deps) virt["node_modules"] = { kind: "nm", mode: "full", arch: s.local.depsArch === "amd64" && s.host === "runner" ? "linux-amd64" : s.host === "runner" ? "linux-" + s.arch : "darwin-" + s.arch };
-      if (s.local.built) virt[".next"] = { kind: "next", standalone: s.local.standalone, hostBuilt: true };
-      if ((s.stores.local.todos || []).length) virt["data/todos.db"] = { kind: "data" };
-      virt[".git"] = { kind: "dir" };
-    }
+    if (files["app/go.mod"] !== undefined) { virt["app/web/src"] = { kind: "src", mb: 8.9765 }; virt["app/store"] = { kind: "src", mb: 22 }; }
+    if (files["app/web/package.json"] !== undefined && s.local && s.local.webDeps) virt["app/web/node_modules"] = { kind: "pnm", mb: 948, arch: "darwin-" + s.arch };
+    if (dir === OD.ROOT) virt[".git"] = { kind: "dir", mb: 2.1 };
     const ig = OD.ignoreMatcher(files[".dockerignore"]);
     const keep = {}, kv = {};
     for (const [k, v] of Object.entries(files)) if (!ig(k)) keep[k] = v;
     for (const [k, v] of Object.entries(virt)) if (!ig(k)) kv[k] = v;
-    const mb = Object.values(keep).reduce((a, c) => a + c.length, 0) / 1e6 + (kv.node_modules ? 486 : 0) + (kv[".next"] ? 88 : 0) + (kv[".git"] ? 2.1 : 0);
+    const mb = Object.values(keep).reduce((a, c) => a + c.length, 0) / 1e6 + Object.values(kv).reduce((a, e) => a + (e.mb || 0), 0);
     return { files: keep, virt: kv, mb, hasIgnore: files[".dockerignore"] !== undefined };
   }
 
@@ -91,7 +95,6 @@
     const L = (x) => log.push(x);
     if (df === null) return { ok: false, log: [`ERROR: failed to solve: failed to read dockerfile: open ${FS.base(dfPath)}: no such file or directory`] };
     const ins = OD.parseDockerfile(df);
-    buildCfg = OD.nextConfig(FS.read(s, `${dir}/next.config.ts`));
     const ctx = context(s, dir);
     const arch = platform ? (/arm64/.test(platform) ? "arm64" : "amd64") : s.arch;
     const os = "linux-" + arch;
@@ -124,7 +127,7 @@
         const prev = findStage(m[1]);
         const base = prev ? null : OD.baseInfo(m[1]);
         if (!prev && !base) return err(i, `${m[1]}: failed to resolve source metadata for docker.io/library/${m[1]}: pull access denied, repository does not exist or may require authorization`);
-        st = prev ? { ...OD.clone(prev), name: m[2] || null, fromStage: prev.name } : { name: m[2] || null, base, workdir: "/", env: {}, user: "root", users: { ...base.users }, groups: { ...base.groups }, fs: {}, cmd: null, entrypoint: null, expose: [], volumes: [], healthcheck: null };
+        st = prev ? { ...OD.clone(prev), name: m[2] || null, fromStage: prev.name } : { name: m[2] || null, base, workdir: "/", env: {}, user: "root", users: { ...base.users }, groups: { ...base.groups }, fs: {}, cmd: null, entrypoint: null, expose: [], volumes: [], healthcheck: null, tools: { node: !!base.node, npm: !!base.node, go: !!base.goVersion } };
         if (st.base.kind === "full" && !prev) st.cmd = ["node"];
         if (!prev && base.kind === "distroless") st.entrypoint = ["/nodejs/bin/node"];
         stages.push(st);
@@ -166,7 +169,7 @@
             else { srcFs = fs2.fs; digest += fs2.key || ""; }
           } else {
             srcFs = {};
-            for (const [k, v] of Object.entries(ctx.files)) srcFs["/ctx/" + k] = { len: v.length, c: k === "package.json" ? v : undefined };
+            for (const [k, v] of Object.entries(ctx.files)) srcFs["/ctx/" + k] = { len: v.length, c: /(^|\/)(package\.json|go\.mod)$/.test(k) ? v : undefined };
             for (const [k, v] of Object.entries(ctx.virt)) srcFs["/ctx/" + k] = { ...v };
           }
           for (const src of srcs) {
@@ -219,13 +222,12 @@
     let fin = st;
     if (target) { fin = stages.find((x) => x.name === target); if (!fin) return { ok: false, log: [...log, `ERROR: failed to solve: target stage "${target}" could not be found`] }; }
     const size = fin.base.size + Object.values(fin.fs).reduce((a, e) => a + entrySize(e), 0);
-    const pkgEntry = Object.entries(fin.fs).find(([k, e]) => e.c && /package\.json$/.test(k));
-    let version = "0.1.0"; try { version = JSON.parse(pkgEntry[1].c).version || version; } catch { /* default */ }
+    const version = OD.MEMOS_VERSION;
     const image = {
-      id: OD.sha(JSON.stringify(fin) + arch + (fin.key || "")).slice(0, 12), size: Math.round(size), arch, stages: stages.length, base: fin.base.ref, baseKind: fin.base.kind,
+      id: OD.sha(JSON.stringify(fin) + arch + (fin.key || "")).slice(0, 12), size: Math.round(size * 10) / 10, arch, stages: stages.length, base: fin.base.ref, baseKind: fin.base.kind,
       os: fin.base.os, vulns: fin.base.vulns, eol: fin.base.eol, shell: fin.base.shell, user: fin.user, users: fin.users, workdir: fin.workdir, env: fin.env, cmd: fin.cmd, entrypoint: fin.entrypoint,
       expose: fin.expose, fs: fin.fs, version, healthcheck: fin.healthcheck, created: ++s.docker.n,
-      buildTools: stages.length === 1 && Object.values(fin.fs).some((e) => e.kind === "nm" && e.mode === "full"),
+      buildTools: Object.values(fin.fs).some((e) => e.kind === "pnm" || (e.kind === "cache" && e.mb > 100)),
     };
     L(`#${n++} exporting to image`);
     L(`#${n - 1} writing image sha256:${image.id}${OD.sha(image.id).slice(0, 20)}… done`);
@@ -235,136 +237,204 @@
     return { ok: true, log, image };
   };
 
-  // Simulate one RUN line inside a stage. Mutates st.fs/users.
+  // Simulate one RUN line inside a stage. Mutates st.fs/users/tools.
+  const APK = { git: 12, "ca-certificates": 0.7, tzdata: 3.8, nodejs: 70, npm: 31.5, curl: 1.9, bash: 1.6, gcc: 98, "build-base": 210, make: 0.3 };
+  const GO_PATH = "/go/pkg/mod", GO_CACHE = "/root/.cache/go-build";
   function runStep(st, cmd, arch) {
     const parts = cmd.split(/\s*(?:&&|;)\s*/).map((x) => x.trim()).filter(Boolean);
     let secs = 0;
-    const wd = st.workdir;
+    let wd = st.workdir;
+    st.tools = st.tools || {};
+    const T = st.tools;
     const has = (p) => !!st.fs[p];
+    const hasDir = (p) => has(p) || Object.keys(st.fs).some((k) => k.startsWith(p + "/"));
     const isRoot = st.user === "root" || st.user === "0";
-    for (const p of parts) {
-      const w = p.split(/\s+/);
+    const P = (p) => (p.startsWith("/") ? p : `${wd}/${p}`).replace(/\/\.(?=\/|$)/g, "").replace(/\/+/g, "/").replace(/(.)\/$/, "$1");
+    const norm = (p) => { const out = []; for (const seg of P(p).split("/")) { if (!seg || seg === ".") continue; if (seg === "..") out.pop(); else out.push(seg); } return "/" + out.join("/"); };
+    const notFound = (prog) => ({ err: `/bin/sh: ${prog}: not found`, code: 127 });
+    for (const raw of parts) {
+      let w = raw.split(/\s+/);
+      const local = {};
+      while (w.length > 1 && /^[A-Za-z_]\w*=/.test(w[0])) { const [k, ...v] = w.shift().split("="); local[k] = v.join("="); }
       const prog = w[0];
-      if (/^(npm|npx|node|yarn|pnpm)$/.test(prog) && !st.base.node) return { err: `/bin/sh: 1: ${prog}: not found` };
-      if (prog === "npm" && /^(ci|install|i)$/.test(w[1] || "")) {
-        if (!has(`${wd}/package.json`)) return { err: `npm error code ENOENT\nnpm error path ${wd}/package.json\nnpm error enoent Could not read package.json: Error: ENOENT: no such file or directory, open '${wd}/package.json'\n(copy package.json into the image BEFORE running npm ci)` };
-        if (w[1] === "ci" && !has(`${wd}/package-lock.json`)) return { err: "npm error The `npm ci` command can only install with an existing package-lock.json" };
-        const prod = /--omit=dev|--only=prod|--production/.test(p);
-        st.fs[`${wd}/node_modules`] = { kind: "nm", mode: prod ? "prod" : "full", arch: "linux-" + arch, owner: st.user };
-        secs += prod ? 21 : 38; continue;
-      }
-      if (prog === "npm" && w[1] === "prune") { const e = st.fs[`${wd}/node_modules`]; if (e) e.mode = "prod"; secs += 3; continue; }
-      if ((prog === "npm" && w[1] === "run" && w[2] === "build") || (prog === "npx" && w[1] === "next" && w[2] === "build") || (prog === "next" && w[1] === "build") || (prog === "npm" && w[1] === "build")) {
-        const nm = st.fs[`${wd}/node_modules`];
-        if (!has(`${wd}/package.json`)) return { err: `npm error enoent Could not read package.json: ENOENT: no such file or directory, open '${wd}/package.json'` };
-        if (!nm) return { err: "sh: 1: next: not found\n(install dependencies with npm ci before building)", code: 127 };
-        if (nm.mode !== "full") return { err: "It looks like you're trying to use TypeScript but do not have the required package(s) installed.\nPlease install typescript and @types/react by running:\n\n\tnpm install --save-dev typescript @types/react\n\n(the build needs devDependencies: use plain npm ci in the build stage)" };
-        if (!has(`${wd}/app/page.tsx`)) return { err: " ⨯ Couldn't find any `pages` or `app` directory. Please create one under the project root\n(copy the source code into the image before building: COPY . .)" };
-        const cfg = st.fs[`${wd}/next.config.ts`] ? buildCfg : { ok: true, standalone: false };
-        if (!cfg.ok) return { err: cfg.err };
-        const standalone = !!cfg.standalone;
-        st.fs[`${wd}/.next`] = { kind: "next", standalone, owner: st.user };
-        st.fs[`${wd}/.next/static`] = { kind: "static", owner: st.user };
-        if (standalone) {
-          st.fs[`${wd}/.next/standalone/server.js`] = { kind: "server", owner: st.user };
-          st.fs[`${wd}/.next/standalone/node_modules`] = { kind: "nm", mode: "traced", arch: nm.arch, owner: st.user };
-          st.fs[`${wd}/.next/standalone/package.json`] = { ...(st.fs[`${wd}/package.json`] || {}), owner: st.user };
-          st.fs[`${wd}/.next/standalone/.next`] = { kind: "next", serverOnly: true, owner: st.user };
+      if (prog === "cd") { const d = norm(w[1] || "/root"); if (!hasDir(d)) return { err: `/bin/sh: cd: line 0: can't cd to ${w[1]}: No such file or directory`, code: 2 }; wd = d; continue; }
+      if (prog === "apt-get" && st.base.kind === "alpine") return { err: "/bin/sh: apt-get: not found\n(alpine images use apk: apk add --no-cache PACKAGE)", code: 127 };
+      if (prog === "apk" && st.base.kind !== "alpine") return { err: "/bin/sh: 1: apk: not found\n(debian images use apt-get)", code: 127 };
+      if (prog === "apk" && w[1] === "add") {
+        if (!isRoot) return { err: "ERROR: Unable to lock database: Permission denied\nERROR: Failed to open apk database: Permission denied" };
+        for (const p of w.slice(2).filter((x) => !x.startsWith("-"))) {
+          const name = p.split("=")[0];
+          if (!(name in APK)) return { err: `ERROR: unable to select packages:\n  ${name} (no such package):\n    required by: world[${name}]` };
+          st.fs[`/lib/apk/${name}`] = { kind: "pkg", mb: APK[name] };
+          if (name === "nodejs") T.node = true; if (name === "npm") T.npm = true; if (name === "git") T.git = true; if (/gcc|build-base/.test(name)) T.gcc = true;
         }
-        secs += 52; continue;
+        if (!w.includes("--no-cache")) st.fs["/var/cache/apk"] = { kind: "cache", mb: 2.3 };
+        secs += 4; continue;
+      }
+      if (/^(apt-get)$/.test(prog)) { secs += 6; continue; }
+      if (prog === "npm" && /^(install|i)$/.test(w[1] || "") && (w.includes("--global") || w.includes("-g"))) {
+        if (!T.npm) return notFound("npm");
+        for (const p of w.slice(2).filter((x) => !x.startsWith("-"))) { const name = p.replace(/@[^@/]*$/, ""); st.fs[`/usr/local/lib/node_modules/${name}`] = { kind: "pkg", mb: name === "pnpm" ? 17 : 5 }; if (name === "pnpm") T.pnpm = true; }
+        secs += 3; continue;
+      }
+      if (prog === "corepack" && w[1] === "enable") { if (!T.node) return notFound("corepack"); T.pnpm = true; continue; }
+      if (prog === "pnpm" || prog === "npm" || prog === "npx" || prog === "node" || prog === "yarn") {
+        if (prog === "pnpm" ? !T.pnpm : prog === "node" ? !T.node : !T.npm) return notFound(prog);
+        const sub = w[1] === "run" ? w[2] : w[1];
+        if (/^(install|i|ci)$/.test(sub || "")) {
+          if (!has(`${wd}/package.json`)) return { err: ` ERR_PNPM_NO_PKG_MANIFEST  No package.json found in ${wd}\n(copy app/web/package.json into the image BEFORE installing)` };
+          if (w.includes("--frozen-lockfile") && !has(`${wd}/pnpm-lock.yaml`)) return { err: ` ERR_PNPM_NO_LOCKFILE  Cannot install with "frozen-lockfile" because pnpm-lock.yaml is absent\n\nNote that in CI environments this setting is true by default. If you still need to run install in such cases, use "pnpm install --no-frozen-lockfile"` };
+          st.fs[`${wd}/node_modules`] = { kind: "pnm", mb: 948, arch: "linux-" + arch, owner: st.user };
+          secs += 41; continue;
+        }
+        if (/^(release|build)$/.test(sub || "")) {
+          if (!has(`${wd}/package.json`)) return { err: ` ERR_PNPM_NO_IMPORTER_MANIFEST_FOUND  No package.json (or package.yaml, or package.json5) was found in "${wd}".` };
+          let script = ""; try { script = JSON.parse(st.fs[`${wd}/package.json`].c).scripts[sub] || ""; } catch { /* unreadable */ }
+          if (!script) return { err: ` ERR_PNPM_NO_SCRIPT  Missing script: ${sub}` };
+          if (!has(`${wd}/node_modules`)) return { err: `\n> memos@ ${sub} ${wd}\n> ${script}\n\nsh: 1: vite: not found\n ELIFECYCLE  Command failed.\n(install dependencies first: pnpm install --frozen-lockfile)`, code: 1 };
+          if (!has(`${wd}/index.html`)) return { err: `\n> memos@ ${sub} ${wd}\n> ${script}\n\nvite v7.2.6 building for ${sub === "release" ? "release" : "production"}...\nerror during build:\nCould not resolve entry module "index.html".\n(copy the frontend source in first: COPY app/web/ ./)` };
+          const m = /--outDir[= ](\S+)/.exec(script);
+          const out = norm(m ? m[1] : "dist");
+          for (const k of Object.keys(st.fs)) if (k === out || k.startsWith(out + "/")) delete st.fs[k];
+          st.fs[`${out}/index.html`] = { kind: "dist", mb: 24, owner: st.user };
+          secs += 38; continue;
+        }
+        continue;
+      }
+      if (prog === "go") {
+        if (!T.go) return notFound("go");
+        const need = (st.base.goVersion || "0").split(".").map(Number);
+        const gm = st.fs[`${wd}/go.mod`];
+        if (/^(mod|build|run|test|vet)$/.test(w[1] || "")) {
+          if (!gm) return { err: "go: go.mod file not found in current directory or any parent directory; see 'go help modules'", code: 1 };
+          const dir = /^go\s+(\d+)\.(\d+)/m.exec(gm.c || ""); if (dir && (need[0] < Number(dir[1]) || (need[0] === Number(dir[1]) && need[1] < Number(dir[2])))) return { err: `go: go.mod requires go >= ${dir[1]}.${dir[2]} (running go ${st.base.goVersion}; GOTOOLCHAIN=local)\n(pick a golang base image that is at least as new as the "go" line in go.mod)`, code: 1 };
+        }
+        if (w[1] === "mod" && w[2] === "download") { if (!has(`${wd}/go.sum`)) return { err: "go: updates to go.sum needed, disabled by -mod=readonly", code: 1 }; st.fs[GO_PATH] = { kind: "cache", mb: 612 }; secs += 29; continue; }
+        if (w[1] === "build") {
+          if (!has(`${wd}/go.sum`)) return { err: "cmd/memos/main.go:12:2: missing go.sum entry for module providing package github.com/spf13/cobra (imported by github.com/usememos/memos/cmd/memos); to add:\n\tgo get github.com/usememos/memos/cmd/memos", code: 1 };
+          const oi = w.indexOf("-o"); const pkg = w.slice(1).filter((x, i) => !x.startsWith("-") && w[i] !== "-o" && w[i] !== "-tags" && w[i] !== "-ldflags").pop() || ".";
+          const pdir = norm(pkg);
+          if (!has(`${pdir}/main.go`)) return { err: `stat ${pdir}: directory not found`, code: 1 };
+          if (!Object.keys(st.fs).some((k) => k.startsWith(`${wd}/server/router/frontend/dist/`))) return { err: "server/router/frontend/frontend.go:17:12: pattern dist/*: no matching files found\n(the Go binary embeds the built frontend: run pnpm release first, or COPY --from=frontend the dist folder into server/router/frontend/dist)", code: 1 };
+          const goarch = local.GOARCH || st.env.GOARCH || arch;
+          const outPath = oi > 0 ? norm(w[oi + 1]) : `${wd}/${pdir.split("/").pop()}`;
+          if (!st.fs[GO_PATH]) st.fs[GO_PATH] = { kind: "cache", mb: 612 };
+          st.fs[GO_CACHE] = { kind: "cache", mb: 713.5 };
+          st.fs[outPath] = { kind: "gobin", arch: goarch, frontend: true, mb: 63.5, owner: st.user, stripped: /-s -w/.test(raw) || /-ldflags="?-s -w/.test(cmd) };
+          secs += 96; continue;
+        }
+        continue;
       }
       if (/^(adduser|useradd|addgroup|groupadd)$/.test(prog)) {
         const alpine = st.base.kind === "alpine";
-        if (alpine && /^(useradd|groupadd)$/.test(prog)) return { err: `/bin/sh: ${prog}: not found\n(alpine uses busybox: addgroup -S / adduser -S)` };
-        if (!isRoot) return { err: `${prog}: Permission denied.\n${prog}: cannot lock /etc/passwd; try again later.` };
+        if (alpine && /^(useradd|groupadd)$/.test(prog)) return { err: `/bin/sh: ${prog}: not found\n(alpine uses busybox: addgroup -S / adduser -S)`, code: 127 };
+        if (!isRoot) return { err: `${prog}: permission denied (are you root?)` };
         const vf = new Set(["-u", "--uid", "-g", "--gid", "-G", "--ingroup", "-s", "--shell", "-h", "--home", "-d", "--home-dir", "-K", "-c", "--gecos"]);
-        let name = null, uid = null;
-        for (let k = 1; k < w.length; k++) { if (vf.has(w[k])) { if (w[k] === "-u" || w[k] === "--uid" || ((prog === "addgroup" || prog === "groupadd") && (w[k] === "-g" || w[k] === "--gid"))) uid = Number(w[k + 1]); k++; continue; } if (w[k].startsWith("-")) continue; name = w[k]; }
+        let name = null, uid = null, grp = null;
+        for (let k = 1; k < w.length; k++) { if (vf.has(w[k])) { if (w[k] === "-u" || w[k] === "--uid" || ((prog === "addgroup" || prog === "groupadd") && (w[k] === "-g" || w[k] === "--gid"))) uid = Number(w[k + 1]); if (w[k] === "-G" || w[k] === "--ingroup") grp = w[k + 1]; k++; continue; } if (w[k].startsWith("-")) continue; name = w[k]; }
         if (!name) continue;
+        if (grp && !(grp in st.groups)) return { err: `adduser: unknown group ${grp}` };
         const pool = /group/.test(prog) ? st.groups : st.users;
-        pool[name] = uid || 999 - Object.keys(pool).length;
+        if (name in pool) return { err: `${prog}: ${/group/.test(prog) ? "group" : "user"} '${name}' in use` };
+        pool[name] = uid || 100 + Object.keys(pool).length;
         continue;
       }
-      if (prog === "mkdir") { for (const d of w.slice(1).filter((x) => !x.startsWith("-"))) { const pth = d.startsWith("/") ? d : `${wd}/${d}`; st.fs[pth.replace(/\/$/, "")] = { kind: "dir", owner: st.user }; } continue; }
+      if (prog === "mkdir") { for (const d of w.slice(1).filter((x) => !x.startsWith("-"))) { const pth = norm(d); if (!w.includes("-p") && !hasDir(pth.slice(0, pth.lastIndexOf("/")) || "/") && pth.split("/").length > 2 && !["/var", "/usr", "/opt", "/etc", "/tmp", "/home"].includes(pth.slice(0, pth.lastIndexOf("/")))) return { err: `mkdir: can't create directory '${d}': No such file or directory` }; st.fs[pth] = { kind: "dir", owner: st.user }; } continue; }
       if (prog === "chown") {
-        if (!isRoot) return { err: `chown: changing ownership of '${w[w.length - 1]}': Operation not permitted` };
-        const args = w.slice(1).filter((x) => !x.startsWith("-")); const who = (args[0] || "").split(":")[0];
-        if (!(who in st.users) && !/^\d+$/.test(who)) return { err: `chown: invalid user: '${args[0]}'` };
-        for (const t of args.slice(1)) { const pth = (t.startsWith("/") ? t : `${wd}/${t}`).replace(/\/$/, "").replace(/\/\.$/, ""); const normT = pth === `${wd}/.` ? wd : pth; let any = false; for (const k of Object.keys(st.fs)) if (k === normT || (w.includes("-R") && k.startsWith(normT + "/"))) { st.fs[k].owner = who; any = true; } if (!any) { if (!t.includes("*")) return { err: `chown: cannot access '${t}': No such file or directory` }; } }
+        if (!isRoot) return { err: `chown: ${w[w.length - 1]}: Operation not permitted` };
+        const args = w.slice(1).filter((x) => !x.startsWith("-")); const [who, grp] = (args[0] || "").split(":");
+        if (!(who in st.users) && !/^\d+$/.test(who)) return { err: `chown: unknown user ${who}` };
+        if (grp && !(grp in st.groups) && !/^\d+$/.test(grp)) return { err: `chown: unknown group ${grp}` };
+        for (const t of args.slice(1)) { const pth = norm(t); let any = false; for (const k of Object.keys(st.fs)) if (k === pth || (w.includes("-R") && k.startsWith(pth + "/"))) { st.fs[k].owner = who; any = true; } if (!any && !t.includes("*")) return { err: `chown: ${t}: No such file or directory` }; }
         continue;
       }
-      if (prog === "rm") { for (const t of w.slice(1).filter((x) => !x.startsWith("-"))) { const pth = t.startsWith("/") ? t : `${wd}/${t}`; for (const k of Object.keys(st.fs)) if (k === pth || k.startsWith(pth + "/")) delete st.fs[k]; } continue; }
-      if (prog === "apt-get" && st.base.kind === "alpine") return { err: "/bin/sh: apt-get: not found (alpine uses apk)" };
-      if (prog === "apk" && st.base.kind !== "alpine") return { err: "/bin/sh: 1: apk: not found (debian images use apt-get)" };
-      if (/^(apt-get|apk)$/.test(prog)) { secs += 6; continue; }
+      if (prog === "chmod") continue;
+      if (prog === "rm") { for (const t of w.slice(1).filter((x) => !x.startsWith("-"))) { const pth = norm(t); for (const k of Object.keys(st.fs)) if (k === pth || k.startsWith(pth + "/")) delete st.fs[k]; } continue; }
       // anything else: assume it works
     }
     return { secs };
   }
 
-  // ------------------------------------------------------------------ booting a container (shared with Kubernetes)
-  // o: { env, mounts:[{target, store, owner, writable, fresh}], user, strictArch, nodeArch, runAsNonRoot, fsGroup, readOnlyRoot, cmd }
+  // ------------------------------------------------------------------ booting a container (shared with ECS and Kubernetes)
+  // The memos server: finds its binary on PATH, checks the CPU architecture, reads MEMOS_PORT / MEMOS_DATA
+  // (viper: MEMOS_ prefix + AutomaticEnv), checks the data folder is writable, then listens.
+  // o: { env, mounts:[{target, store, owner, writable}], user, strictArch, nodeArch, runAsNonRoot, fsGroup, readOnlyRoot, cmd }
+  OD.MEMOS_VERSION = "0.26.0";
   OD.boot = (s, img, o = {}) => {
     const env = { ...img.env, ...(o.env || {}) };
-    const user = o.user != null ? String(o.user) : img.user || "root";
+    const user = String(o.user != null ? o.user : img.user || "root").split(":")[0];
     const uid = /^\d+$/.test(user) ? Number(user) : img.users[user];
     const R = { ok: false, logs: [], exit: 1, user, uid };
-    if (o.strictArch && img.arch !== o.nodeArch) { R.logs.push("exec /usr/local/bin/docker-entrypoint.sh: exec format error"); R.reason = "arch"; return R; }
     if (uid === undefined) { R.createErr = `unable to find user ${user}: no matching entries in passwd file`; R.reason = "user"; return R; }
     if (o.runAsNonRoot) {
-      if (o.user == null && !/^\d+$/.test(img.user || "root")) { R.createErr = `container has runAsNonRoot and image has non-numeric user (${img.user || "root"}), cannot verify user is non-root`; R.reason = "nonroot-nonnumeric"; return R; }
+      if (o.user == null && !/^\d+$/.test(String(img.user || "root").split(":")[0])) { R.createErr = `container has runAsNonRoot and image has non-numeric user (${img.user || "root"}), cannot verify user is non-root`; R.reason = "nonroot-nonnumeric"; return R; }
       if (uid === 0) { R.createErr = "container has runAsNonRoot and image will run as root"; R.reason = "nonroot-root"; return R; }
     }
-    const wd = img.workdir || "/";
     const words = o.cmd || [...(img.entrypoint || []), ...(img.cmd || [])];
-    const str = OD.cmdString(words).replace(/^\/nodejs\/bin\/node\s+/, "node ").replace(/^docker-entrypoint\.sh\s+/, "");
-    const fsx = img.fs;
-    const P = (p) => (p.startsWith("/") ? p : `${wd}/${p}`).replace(/\/\.\//g, "/");
-    let mode, serverDir = wd;
-    if (!str || str === "node") { R.exit = 0; R.reason = "no-cmd"; R.logs.push(""); return R; }
-    if (/^(npm (run )?start|npx next start|next start|node_modules\/\.bin\/next start)$/.test(str)) mode = "next-start";
-    else if (/^(npm run dev|npx next dev|next dev)$/.test(str)) mode = "dev";
-    else if (/^node\s+(\S+)$/.test(str)) { const f = P(/^node\s+(\S+)$/.exec(str)[1]); mode = "server"; serverDir = FS.parent(f); if (!fsx[f] || fsx[f].kind !== "server") { R.logs.push(`node:internal/modules/cjs/loader:1228\n  throw err;\n  ^\n\nError: Cannot find module '${f}'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1225:15)\n  code: 'MODULE_NOT_FOUND',\n\nNode.js v22.12.0`); R.reason = "no-server"; return R; } }
-    else if (/^(sh|bash|\/bin\/sh)\b/.test(str) && !img.shell) { R.createErr = `exec: "${str.split(" ")[0]}": executable file not found in $PATH`; return R; }
-    else { R.logs.push(`/bin/sh: 1: ${str.split(" ")[0]}: not found`); R.exit = 127; R.reason = "bad-cmd"; return R; }
-    if (mode === "next-start" || mode === "dev") {
-      if (!fsx[`${wd}/package.json`]) { R.logs.push(`npm error enoent Could not read package.json: Error: ENOENT: no such file or directory, open '${wd}/package.json'`); R.reason = "no-pkg"; return R; }
-      const nm = fsx[`${wd}/node_modules`];
-      if (!nm) { R.logs.push(`\n> devops-todo@${img.version} start\n> next start\n\nsh: 1: next: not found`); R.exit = 127; R.reason = "no-nm"; return R; }
-      if (mode === "next-start" && !(fsx[`${wd}/.next`] && !fsx[`${wd}/.next`].serverOnly)) { R.logs.push(`\n> devops-todo@${img.version} start\n> next start\n\n ⨯ Error: Could not find a production build in the '.next' directory. Try building your app with 'next build' before starting the production server.`); R.reason = "no-build"; return R; }
-      R.nm = nm;
-    } else R.nm = fsx[`${serverDir}/node_modules`];
-    const port = Number(env.PORT) || 3000;
-    R.ok = true; R.exit = null; R.port = port; R.mode = mode; R.version = img.version;
-    R.css = mode !== "server" || !!fsx[`${serverDir}/.next/static`];
-    R.public = mode !== "server" || Object.keys(fsx).some((k) => k.startsWith(`${serverDir}/public`));
-    const host = o.hostname || "0.0.0.0";
-    R.logs.push(mode === "server" ? `   ▲ Next.js 16.4.6\n   - Local:        http://localhost:${port}\n   - Network:      http://${host}:${port}\n\n ✓ Starting...\n ✓ Ready in 92ms` : `\n> devops-todo@${img.version} ${mode === "dev" ? "dev" : "start"}\n> next ${mode === "dev" ? "dev" : "start"}\n\n   ▲ Next.js 16.4.6\n   - Local:        http://localhost:${port}\n\n ✓ Ready in 310ms`);
-    // the database is opened on the first request (lib/db.ts runs when the page module loads)
-    const dbPath = env.DATABASE_PATH || `${wd}/data/todos.db`;
-    const dbDir = FS.parent(dbPath);
-    const mount = (o.mounts || []).filter((m) => dbDir === m.target || dbDir.startsWith(m.target + "/")).sort((a, b) => b.target.length - a.target.length)[0];
-    R.dbPath = dbPath; R.mount = mount ? mount.target : null;
-    const nmArch = R.nm && R.nm.arch;
-    if (nmArch && nmArch !== "linux-" + img.arch) {
-      R.err500 = `Error: ${serverDir}/node_modules/better-sqlite3/build/Release/better_sqlite3.node: invalid ELF header\n    at Module._extensions..node (node:internal/modules/cjs/loader:1586:18)\n  code: 'ERR_DLOPEN_FAILED'\n(this native module was compiled on ${nmArch.startsWith("darwin") ? "your Mac (macOS)" : nmArch}, not Linux: keep node_modules out of the build context)`;
-      R.reason = "elf";
-    } else if (mount) {
-      const writable = mount.writable || uid === 0 || String(mount.owner) === user || String(mount.owner) === String(uid) || (typeof mount.owner === "string" && img.users[mount.owner] === uid) || (o.fsGroup != null && mount.kind === "pvc");
-      if (!writable) { R.err500 = `SqliteError: unable to open database file\n    at new Database (${serverDir}/node_modules/better-sqlite3/lib/database.js:69:26)\n    at createDb (.next/server/chunks/lib_db_ts.js:1:612) {\n  code: 'SQLITE_CANTOPEN'\n}\n(${mount.target} is owned by ${mount.owner === 0 || mount.owner === "root" ? "root" : mount.owner}, but the app runs as ${user})`; R.reason = "volume-perm"; }
-      R.store = mount.store;
-    } else {
-      if (o.readOnlyRoot) { R.err500 = `Error: EROFS: read-only file system, mkdir '${dbDir}'`; R.reason = "rofs"; }
-      else {
-        const dirE = fsx[dbDir]; const parentE = fsx[FS.parent(dbDir)];
-        const own = (e) => e && (e.owner === user || String(e.owner) === String(uid));
-        const ok2 = uid === 0 || (dirE ? own(dirE) : own(parentE) || (!parentE && !dirE && FS.parent(dbDir) === "/tmp"));
-        if (!ok2) { R.err500 = dirE ? `SqliteError: unable to open database file\n  code: 'SQLITE_CANTOPEN'\n(${dbDir} is owned by ${dirE.owner}, but the app runs as ${user})` : `Error: EACCES: permission denied, mkdir '${dbDir}'\n    at Object.mkdirSync (node:fs:1372:26)\n    at createDb (.next/server/chunks/lib_db_ts.js:1:418) {\n  errno: -13,\n  code: 'EACCES',\n  syscall: 'mkdir',\n  path: '${dbDir}'\n}\n(${FS.parent(dbDir)} is owned by root, but the app runs as ${user})`; R.reason = "dir-perm"; }
-      }
-      R.store = null; // container-local: lives and dies with the container
+    if (!words.length) { R.exit = 0; R.reason = "no-cmd"; return R; }
+    let prog = words[0], args = words.slice(1);
+    if ((prog === "/bin/sh" || prog === "sh") && args[0] === "-c") { const ws = String(args[1] || "").split(/\s+/).filter(Boolean); prog = ws[0] || ""; args = ws.slice(1); }
+    const wd = img.workdir || "/";
+    const PATH = String(env.PATH || "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin").split(":");
+    const path = prog.startsWith("/") ? prog : prog.includes("/") ? FS.norm(s, prog, wd) : PATH.map((d) => `${d}/${prog}`).find((p) => img.fs[p]);
+    const bin = path && img.fs[path];
+    if (!bin) { R.createErr = `failed to create task for container: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "${prog}": ${prog.includes("/") ? "stat " + prog + ": no such file or directory" : "executable file not found in $PATH"}: unknown`; R.reason = "no-bin"; return R; }
+    if (bin.kind !== "gobin") { R.exit = 0; R.reason = "not-memos"; R.logs.push(""); return R; }
+    const binArch = bin.arch === "multi" ? o.nodeArch || img.arch : bin.arch;
+    if ((o.strictArch && binArch !== o.nodeArch) || binArch !== (img.arch === "multi" ? binArch : img.arch)) { R.logs.push(`exec ${path}: exec format error`); R.exit = 255; R.reason = "arch"; return R; }
+    // flags beat env vars beat defaults (viper)
+    const flag = (n) => { const i = args.findIndex((a) => a === `--${n}` || a.startsWith(`--${n}=`)); return i < 0 ? undefined : args[i].includes("=") ? args[i].split("=").slice(1).join("=") : args[i + 1]; };
+    const rawPort = flag("port") ?? env.MEMOS_PORT;
+    let port = 8081;
+    if (rawPort !== undefined) port = /^\s*\d+\s*$/.test(rawPort) ? Number(rawPort) : 0;
+    R.portRaw = rawPort;
+    if (port === 0) port = 30000 + (parseInt(OD.hash(String(rawPort) + (o.podName || "")).slice(0, 4), 16) % 30000);
+    // the data folder
+    const mounts = o.mounts || [];
+    const mountFor = (d) => mounts.filter((m) => d === m.target || d.startsWith(m.target + "/")).sort((a, b) => b.target.length - a.target.length)[0];
+    const own = (e) => e && (String(e.owner) === user || String(e.owner) === String(uid) || (typeof e.owner === "string" && img.users[e.owner] === uid));
+    const writable = (d) => {
+      if (uid === 0 && !o.readOnlyRoot) return true;
+      const m = mountFor(d);
+      if (m) return m.writable || uid === 0 || own(m) || (o.fsGroup != null && m.kind === "pvc");
+      if (o.readOnlyRoot) return false;
+      return own(img.fs[d]);
+    };
+    const exists = (d) => !!img.fs[d] || !!mountFor(d) || Object.keys(img.fs).some((k) => k.startsWith(d + "/"));
+    let data = flag("data") ?? env.MEMOS_DATA ?? "";
+    const ts = "2026/12/01 09:20:11";
+    if (!data) {
+      if (exists("/var/opt/memos")) { if (writable("/var/opt/memos")) data = "/var/opt/memos"; else { R.logs.push(`${ts} WARN /var/opt/memos is not writable, using current directory`); data = wd; } }
+      else data = wd;
     }
+    data = data === "." ? wd : FS.norm(s, data, wd);
+    if (!exists(data) && !writable(FS.parent(data))) { R.logs.push(`${ts} ERROR failed to create data directory data=${data} error="mkdir ${data}: permission denied"`, `${ts} ERROR failed to validate profile error="mkdir ${data}: permission denied"`); R.exit = 0; R.reason = "data-perm"; R.data = data; return R; }
+    if (exists(data) && !writable(data)) { R.logs.push(`${ts} ERROR failed to migrate error="failed to apply migration: unable to open database file: out of memory (14)"`, `(memos runs as ${user}${uid !== undefined ? " (uid " + uid + ")" : ""}, but ${data} is owned by ${(img.fs[data] || {}).owner ?? "root"})`); R.exit = 0; R.reason = "data-perm"; R.data = data; return R; }
+    const m = mountFor(data);
+    R.ok = true; R.exit = null; R.port = port; R.memos = true; R.frontend = bin.frontend !== false; R.version = OD.MEMOS_VERSION; R.data = data;
+    R.store = m ? m.store : null; R.mount = m ? m.target : null; R.css = true; R.public = true;
+    R.logs.push(`Memos ${OD.MEMOS_VERSION} started successfully!`, `Data directory: ${data}`, "Database driver: sqlite", `Server running on port ${port}`, `Access your memos at: http://localhost:${port}`);
     return R;
   };
+  // Images that live in a registry (ECR, or the public neosmemo/memos image the EKS project deploys).
+  const PUBLIC = {
+    "neosmemo/memos:stable": () => ({ id: "5e0f6c7d2a91", size: 106, arch: "multi", base: "neosmemo/memos:stable", baseKind: "alpine", os: "alpine 3.22.2", vulns: { CRITICAL: 0, HIGH: 2, MEDIUM: 7 }, shell: true, user: "root", users: { root: 0 }, workdir: "/usr/local/memos", env: { MEMOS_MODE: "prod", MEMOS_PORT: "5230" }, entrypoint: ["/usr/local/memos/memos"], cmd: null, expose: [5230], fs: { "/usr/local/memos/memos": { kind: "gobin", arch: "multi", frontend: true, mb: 98, owner: "root" }, "/var/opt/memos": { kind: "dir", owner: "root" } }, version: OD.MEMOS_VERSION, created: 0, tags: [] }),
+    "aquasec/trivy:latest": () => ({ id: "a7c1e3f09b24", size: 182, arch: "multi", base: "aquasec/trivy:latest", os: "alpine 3.22.2", vulns: {}, shell: true, user: "root", users: { root: 0 }, workdir: "/", env: {}, entrypoint: ["trivy"], cmd: null, expose: [], fs: { "/usr/local/bin/trivy": { kind: "tool", owner: "root" } }, version: "0.67.2", created: 0, tags: [] }),
+  };
+  OD.publicImage = (ref) => { const r = String(ref).replace(/^docker\.io\//, "").replace(/^library\//, ""); const k = r.includes(":") ? r : r + ":latest"; const f = PUBLIC[k]; return f ? f() : null; };
+  OD.imageFromRegistry = (s, ref) => {
+    const m = /^(\d{12})\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com\/([^:@]+)(?::([^@]+))?/.exec(String(ref));
+    if (m) { const repo = s.aws.ecr[m[3]]; const img = repo && repo.images[m[4] || "latest"]; return img ? OD.clone(img) : null; }
+    return OD.publicImage(ref);
+  };
+  // Boot an image the way ECS does (amd64 Fargate unless told otherwise). Returns { port, crash, logs, frontend }.
+  OD.imageBoot = (s, img, env, o = {}) => {
+    const b = OD.boot(s, img, { env, nodeArch: o.arch || "amd64", strictArch: !!o.arch, ...o });
+    if (b.createErr) return { crash: b.createErr, logs: [], port: 0, reason: b.reason };
+    if (!b.ok) return { crash: b.logs.join("\n") || "exited", logs: b.logs, port: 0, reason: b.reason, exit: b.exit };
+    return { crash: null, logs: b.logs, port: b.port, frontend: b.frontend, boot: b };
+  };
+
 
   // ------------------------------------------------------------------ images / containers
   const D = (s) => s.docker;
@@ -402,7 +472,7 @@
     if (!b.ok) { c.status = "exited"; c.exitCode = b.exit ?? 1; return null; }
     c.status = "running"; c.exitCode = null;
     c.store = b.store || "ctr:" + c.id;
-    if (!s.stores[c.store]) s.stores[c.store] = { todos: [] };
+    if (!s.stores[c.store]) s.stores[c.store] = { memos: [] };
     return null;
   }
 
@@ -423,7 +493,7 @@
   const DOCKER = {
     build(s, a) {
       const { flags, pos } = OD.parseArgs(a, ["t", "tag", "f", "file", "platform", "target", "build-arg", "progress"]);
-      if (!pos.length) return fail('ERROR: "docker buildx build" requires exactly 1 argument.\nSee \'docker buildx build --help\'.\n\nUsage:  docker buildx build [OPTIONS] PATH | URL | -\n\n💡 Don\'t forget the dot at the end: docker build -t todo:dev .');
+      if (!pos.length) return fail('ERROR: "docker buildx build" requires exactly 1 argument.\nSee \'docker buildx build --help\'.\n\nUsage:  docker buildx build [OPTIONS] PATH | URL | -\n\n💡 Don\'t forget the dot at the end: docker build -t memos:dev .');
       const dir = FS.norm(s, pos[0]);
       if (!FS.isDir(s, dir)) return fail(`ERROR: unable to prepare context: path "${pos[0]}" not found`);
       const tags = OD.list(flags.t || flags.tag).map((t) => (t.includes(":") && t.lastIndexOf(":") > t.lastIndexOf("/") ? t : t + ":latest"));
@@ -451,14 +521,16 @@
       }
       let img = OD.findImage(s, ref.includes(":") || ref.length < 4 ? ref : ref + ":latest") || OD.findImage(s, ref);
       let pulled = "";
+      if (!img && OD.publicImage(ref)) { const pr = DOCKER.pull(s, [ref]); if (pr.code) return pr; pulled = `Unable to find image '${ref}' locally\n` + pr.out + "\n"; img = OD.findImage(s, ref); }
       if (!img && ref.startsWith(OD.ECR + "/")) { const pr = DOCKER.pull(s, [ref]); if (pr.code) return pr; pulled = pr.out + "\n"; img = OD.findImage(s, ref); }
       if (!img) return fail(`Unable to find image '${ref.includes(":") ? ref : ref + ":latest"}' locally\ndocker: Error response from daemon: pull access denied for ${parseRef(ref).repo}, repository does not exist or may require 'docker login'.\n\n💡 Did you build it with that exact name? Check: docker images`, 125);
+      if ((img.tags || []).some((x) => /^aquasec\/trivy:/.test(x)) || /^aquasec\/trivy(:|$)/.test(ref)) { const res = C.trivy(s, a.slice(a.indexOf(ref) + 1)); return { out: pulled + res.out, code: res.code }; }
       const name = flags.name || `${["eager", "brave", "quirky", "sleepy"][D(s).n % 4]}_${["turing", "hopper", "lovelace", "torvalds"][D(s).n % 4]}`;
       const clash = findCtr(s, name); if (clash && flags.name) return fail(`docker: Error response from daemon: Conflict. The container name "/${name}" is already in use by container "${clash.id}". You have to remove (or rename) that container to be able to reuse that name.\n\n💡 docker rm -f ${name}`, 125);
       const ports = [];
       for (const p of OD.list(flags.p || flags.publish)) {
         const m = /^(?:[\d.]+:)?(\d+):(\d+)(?:\/tcp)?$/.exec(p) || /^(\d+)$/.exec(p);
-        if (!m) return fail(`docker: invalid port format: ${p}. Use HOST:CONTAINER, e.g. -p 3000:3000`, 125);
+        if (!m) return fail(`docker: invalid port format: ${p}. Use HOST:CONTAINER, e.g. -p 8081:8081`, 125);
         ports.push({ host: Number(m[1]), container: Number(m[2] || m[1]) });
       }
       const env = {};
@@ -467,7 +539,7 @@
       const mounts = [];
       for (const v of OD.list(flags.v || flags.volume)) {
         const [src, target] = v.split(":");
-        if (!target || !target.startsWith("/")) return fail(`docker: Error response from daemon: invalid volume specification: '${v}'. Use NAME:/path/in/container, e.g. -v todo-data:/app/data`, 125);
+        if (!target || !target.startsWith("/")) return fail(`docker: Error response from daemon: invalid volume specification: '${v}'. Use NAME:/path/in/container, e.g. -v memos-data:/var/opt/memos`, 125);
         if (src.startsWith("/") || src.startsWith(".") || src.startsWith("~")) mounts.push({ type: "bind", source: FS.norm(s, src), target });
         else {
           if (!D(s).volumes[src]) { const e = img.fs[target]; D(s).volumes[src] = { owner: e ? e.owner : "root", created: D(s).n }; }
@@ -484,7 +556,7 @@
       const e = startCtr(s, c);
       if (e) { D(s).containers = D(s).containers.filter((x) => x !== c); return fail(e, 127); }
       OD.note(s, "docker-run");
-      const warn = img.arch !== s.arch ? `WARNING: The requested image's platform (linux/${img.arch}) does not match the detected host platform (linux/${s.arch}/v8) and no specific platform was requested\n` : "";
+      const warn = img.arch !== s.arch && img.arch !== "multi" ? `WARNING: The requested image's platform (linux/${img.arch}) does not match the detected host platform (linux/${s.arch}/v8) and no specific platform was requested\n` : "";
       if (c.status !== "running") {
         const out = `${pulled}${warn}${c.detached ? c.id + OD.sha(c.id).slice(0, 52) + "\n" : ""}${c.detached ? "" : c.logs}`;
         if (c.rm) D(s).containers = D(s).containers.filter((x) => x !== c);
@@ -551,7 +623,7 @@
       const { flags, pos } = OD.parseArgs(a, ["u", "username", "p", "password"]);
       const reg = pos[0] || "docker.io";
       const pw = flags["password-stdin"] ? String(ctx.stdin || "").trim() : flags.p || flags.password;
-      if (!pw) return fail("Error: Cannot perform an interactive login from a non TTY device\n\n💡 aws ecr get-login-password --region eu-west-2 | docker login --username AWS --password-stdin " + OD.ECR);
+      if (!pw) return fail("Error: Cannot perform an interactive login from a non TTY device\n\n💡 aws ecr get-login-password --region " + OD.REGION + " | docker login --username AWS --password-stdin " + OD.ECR);
       if (reg.endsWith(".amazonaws.com")) {
         if (reg !== OD.ECR) return fail(`Error response from daemon: Get "https://${reg}/v2/": dial tcp: lookup ${reg}: no such host`);
         if (!pw.startsWith("eyJ") || (flags.u || flags.username) !== "AWS") return fail(`Error response from daemon: login attempted with username=${flags.u || flags.username || ""} and an invalid password. For ECR the username is AWS and the password comes from: aws ecr get-login-password`);
@@ -563,13 +635,14 @@
     push(s, a) {
       const ref = a.find((x) => !x.startsWith("-")); if (!ref) return fail('"docker push" requires exactly 1 argument.');
       const r = parseRef(ref), full = `${r.repo}:${r.tag}`;
-      const img = OD.findImage(s, full); if (!img) return fail(`An image does not exist locally with the tag: ${r.repo}\n\n💡 Tag it first: docker tag todo:2.0 ${full}`);
+      const img = OD.findImage(s, full); if (!img) return fail(`An image does not exist locally with the tag: ${r.repo}\n\n💡 Tag it first: docker tag memos:dev ${full}`);
       const reg = r.repo.includes(".") ? r.repo.split("/")[0] : "docker.io";
-      if (reg === "docker.io") return fail(`The push refers to repository [docker.io/library/${r.repo}]\ndenied: requested access to the resource is denied\n\n💡 Our images go to Amazon ECR: ${OD.ECR}/todo`);
+      if (reg === "docker.io") return fail(`The push refers to repository [docker.io/library/${r.repo}]\ndenied: requested access to the resource is denied\n\n💡 Our images go to Amazon ECR: ${OD.ECR}/memos`);
       if (reg !== OD.ECR) return fail(`Get "https://${reg}/v2/": dial tcp: lookup ${reg}: no such host`);
-      if (!s.docker.logins[reg]) return fail(`The push refers to repository [${r.repo}]\n${OD.suffix(full, 12)}: Preparing\nno basic auth credentials\n\n💡 Log in first: aws ecr get-login-password --region eu-west-2 | docker login --username AWS --password-stdin ${OD.ECR}`);
+      if (!s.docker.logins[reg]) return fail(`The push refers to repository [${r.repo}]\n${OD.suffix(full, 12)}: Preparing\nno basic auth credentials\n\n💡 Log in first: aws ecr get-login-password --region ${OD.REGION} | docker login --username AWS --password-stdin ${OD.ECR}`);
       const name = r.repo.slice(reg.length + 1), repo = s.aws.ecr[name];
-      if (s.host === "runner" && s.env.AWS_ROLE_ARN && OD.awsCanDo && !(OD.awsCanDo(s.realAws ? s : s, s.env.AWS_ROLE_ARN, "ecr:InitiateLayerUpload") && OD.awsCanDo(s, s.env.AWS_ROLE_ARN, "ecr:PutImage"))) return fail(`The push refers to repository [${r.repo}]\nunknown: unexpected status from POST request to https://${reg}/v2/${name}/blobs/uploads/: 403 Forbidden\ndenied: User: arn:aws:sts::${OD.ACCT}:assumed-role/${s.env.AWS_ROLE_ARN.split("/").pop()}/GitHubActions is not authorized to perform: ecr:InitiateLayerUpload on resource: arn:aws:ecr:${OD.REGION}:${OD.ACCT}:repository/${name}\n\n(The CI role needs ECR push permissions: ecr:BatchCheckLayerAvailability, ecr:InitiateLayerUpload, ecr:UploadLayerPart, ecr:CompleteLayerUpload, ecr:PutImage, plus ecr:GetAuthorizationToken.)`);
+      const repoArn = `arn:aws:ecr:${OD.REGION}:${OD.ACCT}:repository/${name}`;
+      if (s.host === "runner" && s.env.AWS_ROLE_ARN && !["ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage"].every((act) => OD.awsCanDo(s, s.env.AWS_ROLE_ARN, act, repoArn))) return fail(`The push refers to repository [${r.repo}]\nunknown: unexpected status from POST request to https://${reg}/v2/${name}/blobs/uploads/: 403 Forbidden\ndenied: User: arn:aws:sts::${OD.ACCT}:assumed-role/${s.env.AWS_ROLE_ARN.split("/").pop()}/GitHubActions is not authorized to perform: ecr:InitiateLayerUpload on resource: arn:aws:ecr:${OD.REGION}:${OD.ACCT}:repository/${name}\n\n(The CI role needs ECR push permissions: ecr:BatchCheckLayerAvailability, ecr:InitiateLayerUpload, ecr:UploadLayerPart, ecr:CompleteLayerUpload, ecr:PutImage, plus ecr:GetAuthorizationToken.)`);
       if (!repo) return fail(`The push refers to repository [${r.repo}]\nname unknown: The repository with name '${name}' does not exist in the registry with id '${OD.ACCT}'`);
       if (repo.images[r.tag] && repo.mutability === "IMMUTABLE" && repo.images[r.tag].id !== img.id) return fail(`The push refers to repository [${r.repo}]\ntag invalid: The image tag '${r.tag}' already exists in the '${name}' repository and cannot be overwritten because the tag is immutable.`);
       repo.images[r.tag] = OD.clone({ ...img, tags: undefined, pushedAt: s.docker.n });
@@ -586,6 +659,8 @@
         addImage(s, OD.clone({ ...img, created: ++s.docker.n }), [`${r.repo}:${r.tag}`]);
         return ok(`${r.tag}: Pulling from ${r.repo.split("/")[1]}\nDigest: sha256:${OD.sha(img.id)}\nStatus: Downloaded newer image for ${r.repo}:${r.tag}`);
       }
+      const pub = OD.publicImage(ref);
+      if (pub) { addImage(s, { ...pub, created: ++s.docker.n }, [`${r.repo.replace(/^docker\.io\//, "")}:${r.tag}`]); return ok(`${r.tag}: Pulling from ${r.repo}\nDigest: sha256:${OD.sha(pub.id)}\nStatus: Downloaded newer image for ${r.repo}:${r.tag}`); }
       if (OD.baseInfo(ref)) return ok(`${r.tag}: Pulling from library/${r.repo}\nStatus: Downloaded newer image for ${ref}`);
       return fail(`Error response from daemon: pull access denied for ${r.repo}, repository does not exist or may require 'docker login'`);
     },
@@ -636,9 +711,8 @@
     const c = s.docker.containers.find((x) => x.status === "running" && x.ports.some((p) => p.host === port));
     if (!c) return null;
     const p = c.ports.find((x) => x.host === port);
-    if (!c.boot || p.container !== c.boot.port) return { error: 52, msg: `curl: (52) Empty reply from server\n\n💡 Docker forwards ${port} → ${p.container} inside the container, but the app listens on ${c.boot ? c.boot.port : 3000}.` };
-    if (c.boot.err500 && url.pathname === "/") { if (!c.logs.includes(c.boot.err500.split("\n")[0])) c.logs += `\n ⨯ ${c.boot.err500}`; return { status: 500, type: "text/html", body: "Internal Server Error", err: true, where: "docker:" + c.name }; }
-    return OD.appResponse(s, { store: c.store, version: c.boot.version, css: c.boot.css, public: c.boot.public, where: "docker:" + c.name, ctr: c.name }, url);
+    if (!c.boot || p.container !== c.boot.port) return { error: 52, msg: `curl: (52) Empty reply from server\n\n💡 Docker forwards ${port} → ${p.container} inside the container, but memos listens on ${c.boot ? c.boot.port : 8081}${c.boot && c.boot.portRaw !== undefined && !/^\d+$/.test(String(c.boot.portRaw).trim()) ? ` (MEMOS_PORT="${c.boot.portRaw}" isn't a number, so memos picked a random port)` : ""}.` };
+    return OD.memosResponse(s, { where: "docker:" + c.name, ctr: c.name, frontend: c.boot.frontend }, url);
   });
 
   // ------------------------------------------------------------------ trivy
@@ -652,7 +726,7 @@
     const { flags, pos } = OD.parseArgs(a, ["severity", "exit-code", "format", "s"]);
     if (pos[0] === "config" || pos[0] === "fs") return ok(`${pos[1] || "."} (dockerfile)\n\nTests: 27 (SUCCESSES: 26, FAILURES: 1)\nFailures: 1 (HIGH: 0, LOW: 1)\n\nAVD-DS-0026 (LOW): Add HEALTHCHECK instruction in your Dockerfile`);
     if (pos[0] !== "image" || !pos[1]) return fail("Usage: trivy image [--severity HIGH,CRITICAL] [--exit-code 1] [--ignore-unfixed] IMAGE");
-    const img = OD.findImage(s, pos[1]) || (pos[1].startsWith(OD.ECR) && (() => { const r = parseRef(pos[1]); const repo = s.aws.ecr[r.repo.split("/")[1]]; return repo && repo.images[r.tag]; })());
+    const img = OD.findImage(s, pos[1]) || OD.publicImage(pos[1]) || (pos[1].startsWith(OD.ECR) && (() => { const r = parseRef(pos[1]); const repo = s.aws.ecr[r.repo.split("/")[1]]; return repo && repo.images[r.tag]; })());
     if (!img) return fail(`2026-11-29T10:12:03Z\tFATAL\tFatal error\timage scan error: unable to find the specified image "${pos[1]}" in ["docker" "containerd" "podman" "remote"]`);
     const sev = String(flags.severity || flags.s || "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL").toUpperCase().split(",");
     const r = OD.trivy(img, sev, !!flags["ignore-unfixed"]);
