@@ -28,18 +28,33 @@
 
   // ------------------------------------------------------------------ worlds (one per ticket), saved when you've touched them
   const worlds = {}; const savedRaw = {};
+  // Where a ticket starts: your own finished previous ticket if there is one (like a real job),
+  // otherwise the team's reference version of everything before it.
+  const prevTicket = (t) => T[T.indexOf(t) - 1];
+  const prevWork = (t) => { const p = prevTicket(t); if (!p || !P.done[p.id]) return null; const W = worlds[p.id] || (savedRaw[p.id] && (() => { try { return JSON.parse(savedRaw[p.id]); } catch { return null; } })()); return W && W.s && W.s.v === 1 ? W : null; };
+  const startWorld = (t, mode) => {
+    const p = prevTicket(t), mine = mode !== "team" ? prevWork(t) : null;
+    if (mine) {
+      return { s: OD.carryWorld(mine.s, t), lines: [`<span class="dim">📂 Continuing from <b>your</b> ${esc(p.id)} work: same files, same branch, same (simulated) cloud.</span>`], tabs: (mine.tabs || []).slice(), active: mine.active || null, url: mine.url || "http://localhost:3000", open: { ...(mine.open || {}) }, at: 0, from: "mine", fromId: p.id };
+    }
+    return { s: t.setup(), lines: p ? [`<span class="dim">📦 Starting from the team's version of everything up to ${esc(p.id)}.</span>`] : [], tabs: [], active: null, url: "http://localhost:3000", open: {}, at: 0, from: p ? "team" : "fresh" };
+  };
   const world = (t) => {
     if (!worlds[t.id]) {
       let W = null;
       if (savedRaw[t.id]) { try { W = JSON.parse(savedRaw[t.id]); } catch { W = null; } }
-      if (!W || !W.s || W.s.v !== 1) W = { s: t.setup(), lines: [], tabs: [], active: null, url: "http://localhost:3000", open: {}, at: 0 };
+      if (!W || !W.s || W.s.v !== 1) W = startWorld(t);
       W.open = W.open || {};
       worlds[t.id] = W;
     }
     return worlds[t.id];
   };
   const saveTimers = {};
-  const saveWorld = (id) => { clearTimeout(saveTimers[id]); if (worlds[id]) worlds[id].at = Date.now(); saveTimers[id] = setTimeout(async () => { const W = worlds[id]; if (!W) return; const raw = JSON.stringify(W); savedRaw[id] = raw; const z = await zip(raw); if (!ls.set(WKEY(id), z)) flash("Your browser's storage is full: older tickets' work may not be saved. Use ☁️ Sync → Download a save file.", true); gistSoon(); }, 500); };
+  const saveWorld = (id) => { clearTimeout(saveTimers[id]); if (worlds[id]) worlds[id].at = Date.now(); saveTimers[id] = setTimeout(async () => { delete saveTimers[id]; const W = worlds[id]; if (!W) return; const raw = JSON.stringify(W); savedRaw[id] = raw; const z = await zip(raw); if (!ls.set(WKEY(id), z)) flash("Your browser's storage is full: older tickets' work may not be saved. Use ☁️ Sync → Download a save file.", true); gistSoon(); }, 500); };
+  // When the page is closing or reloading there's no time for async compression: write any
+  // unsaved workspace straight away (uncompressed), so nothing you just did is lost.
+  const saveNow = (id) => { const W = worlds[id]; if (!W) return; clearTimeout(saveTimers[id]); delete saveTimers[id]; const raw = JSON.stringify(W); savedRaw[id] = raw; ls.set(WKEY(id), "J" + b64u.enc(new TextEncoder().encode(raw))); };
+  window.addEventListener("pagehide", () => { const ta = document.querySelector("#ta"); if (ta && cur) { const W = worlds[cur.id]; if (W && W.active && W.active !== "preview" && OD.fs.read(W.s, W.active) !== ta.value) { OD.fs.write(W.s, W.active, ta.value); saveTimers[cur.id] = saveTimers[cur.id] || 1; } } for (const id of Object.keys(saveTimers)) saveNow(id); });
   async function loadSaved() { for (const k of ls.keys()) if (k.startsWith("launchdesk.w.")) { try { savedRaw[k.slice(13)] = await unzip(ls.get(k)); } catch { /* ignore broken */ } } }
 
   // ------------------------------------------------------------------ rendering helpers
@@ -138,7 +153,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     $("#binder").onclick = binder;
     $("#stories").onclick = stories;
     $("#ask").onclick = () => { const c = $("#chat"); c.hidden = !c.hidden; if (!c.hidden) chat(); };
-    $("#reset").onclick = () => { if (!confirm(`Reset ${cur.id}? Your files and terminal for this ticket go back to the start.`)) return; delete worlds[cur.id]; delete savedRaw[cur.id]; ls.del(WKEY(cur.id)); render(); flash("Ticket reset. Fresh start! 🌱"); };
+    $("#reset").onclick = () => { if (!confirm(`Reset ${cur.id}? Your files and terminal for this ticket go back to the start.`)) return; const from = world(cur).from; delete savedRaw[cur.id]; ls.del(WKEY(cur.id)); worlds[cur.id] = startWorld(cur, from === "team" ? "team" : "mine"); render(); flash("Ticket reset. Fresh start! 🌱"); };
     $("#tclear").onclick = () => { W.lines.length = 0; paintTerm(); };
     layoutControls();
     taskPanel(); guidePanel(); explorer(); editorTabs(); terminal();
@@ -199,6 +214,18 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
   }
   function setPane(p) { pane = p; const g = $(".grid"); if (g) g.dataset.pane = p; $$(".tabs button").forEach((x) => x.classList.toggle("on", x.dataset.p === p)); if (p === "term") setTimeout(() => $("#cmd") && $("#cmd").focus(), 30); if (p === "code") renderEditor(); }
 
+  function startBanner(t) {
+    const W = world(t), p = prevTicket(t); if (!p) return "";
+    if (W.from === "mine") return `<div class="startfrom">📂 Continuing from <b>your ${esc(W.fromId)}</b> work. <button class="link" id="useTeam">Stuck? Use the team's version instead</button></div>`;
+    const can = !!prevWork(t);
+    return `<div class="startfrom">📦 Started from the <b>team's version</b> of the earlier tickets${can ? `. <button class="link" id="useMine">Use my ${esc(p.id)} work instead</button>` : ` (finish ${esc(p.id)} to carry your own work forward).`}</div>`;
+  }
+  function switchStart(mode) {
+    const t = cur, label = mode === "team" ? "the team's version" : "your own previous work";
+    if (!confirm(`Restart ${t.id} from ${label}?\n\nWhat you've done in ${t.id} so far will be replaced.`)) return;
+    worlds[t.id] = startWorld(t, mode); saveWorld(t.id); saveNow(t.id); render(); flash(mode === "team" ? "Switched to the team's version. 📦" : "Now continuing from your own work. 📂");
+  }
+
   // ------------------------------------------------------------------ task panel (left)
   function taskPanel() {
     const t = cur, p = person(t.from), r = rank();
@@ -208,6 +235,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
         <h2>${esc(t.title)}</h2>
         <div class="msg"><span class="av">${p.avatar}</span><div><b>${esc(p.name)}</b> <small>${esc(p.role)}</small><p>${t.message}</p></div></div>
       </article>
+      ${startBanner(t)}
       <section class="done-when"><h3>✅ Done when <small id="ccount"></small></h3><ul class="checks" id="live"></ul><button class="btn primary wide" id="resolve">${P.done[t.id] ? "Re-check" : "Resolve ticket"} <small>(${t.xp} XP)</small></button><div id="grade"></div></section>
       <section class="board"><h3>🗂️ Project board</h3>
         ${OD.RANKS.map((rk, i) => { const locked = !P.unlockAll && i > r; return `<details class="grp ${locked ? "locked" : ""}" ${i === t.rank ? "open" : ""}><summary>${locked ? "🔒 " : ofRank(i).every((x) => P.done[x.id]) ? "✅ " : ""}${esc(rk.sprint)} <small>${ofRank(i).filter((x) => P.done[x.id]).length}/${ofRank(i).length}</small></summary>${ofRank(i).map((x) => `<button class="tk ${x.id === t.id ? "on" : ""} ${P.done[x.id] ? "done" : ""}" data-id="${x.id}" ${locked ? "disabled" : ""}><span class="tk-id">${x.id}</span><span class="tk-t">${esc(x.title)}</span><span class="tk-m">${P.done[x.id] ? `✓ ${P.done[x.id].xp} XP` : `${person(x.from).avatar} ${esc(x.topic)} · ~${esc(x.time)}`}</span></button>`).join("")}</details>`; }).join("")}
@@ -217,6 +245,8 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     $$("#taskp .tk").forEach((b) => (b.onclick = () => { P.current = b.dataset.id; save(); pane = isWide() ? pane : "task"; render(); }));
     $("#unlockAll").onchange = (e) => { P.unlockAll = e.target.checked; save(); render(); };
     $("#resolve").onclick = () => grade(cur);
+    const ut = $("#useTeam"); if (ut) ut.onclick = () => switchStart("team");
+    const um = $("#useMine"); if (um) um.onclick = () => switchStart("mine");
   }
   let checkTimer = null;
   function refreshChecks(now) {
@@ -569,6 +599,8 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
       url: /^https?:\/\//.test(str(W.url)) ? str(W.url).slice(0, 300) : "http://localhost:3000",
       open: Object.fromEntries(Object.entries(W.open && typeof W.open === "object" ? W.open : {}).filter(([k]) => typeof k === "string").map(([k, v]) => [k, !!v])),
       at: Number(W.at) || 0,
+      from: ["mine", "team", "fresh"].includes(W.from) ? W.from : "team",
+      fromId: typeof W.fromId === "string" && byId[W.fromId] ? W.fromId : undefined,
     };
   }
   const syncMsg = (r) => (r.added || r.worldsIn ? `Synced: ${r.added} ticket${r.added === 1 ? "" : "s"} and ${r.worldsIn} ticket workspace${r.worldsIn === 1 ? "" : "s"} from your other device.` : "Synced. You were already up to date.");

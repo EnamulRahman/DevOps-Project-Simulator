@@ -144,7 +144,7 @@
       },
       hints: ["Bootstrap = make the bucket using LOCAL state. Then the main config points its backend at that bucket.", "Look for aws_s3_bucket, aws_s3_bucket_versioning and aws_s3_bucket_public_access_block. A data source can give you the account ID for a unique name.", "In terraform/, a terraform { backend \"s3\" { … } } block needs bucket, key, region, encrypt and use_lockfile. Then terraform init."],
       nudges: ["Has terraform/bootstrap been applied? What does terraform plan in that folder show?", "Is versioning switched on for the bucket? Which resource does that?", "Is public access blocked on it?", "Does terraform/ have a backend block pointing at your bucket, with encryption and locking?", "Has terraform/ been initialised since you added the backend?"],
-      pre: (s) => { FS.write(s, `${OD.ROOT}/terraform/bootstrap/main.tf`, "# TODO 1: a terraform block with the aws provider (hashicorp/aws ~> 6.0)\n# TODO 2: provider \"aws\" in eu-west-2\n# TODO 3: an S3 bucket for state (name must be globally unique!)\n# TODO 4: turn on versioning\n# TODO 5: block all public access\n"); FS.write(s, `${OD.ROOT}/terraform/README.md`, "# Infrastructure\n\n- `bootstrap/` makes the state bucket (run once, local state).\n- this folder is the main config (state in S3).\n"); },
+      pre: (s) => { if (FS.isFile(s, `${OD.ROOT}/terraform/bootstrap/main.tf`)) return; FS.write(s, `${OD.ROOT}/terraform/bootstrap/main.tf`, "# TODO 1: a terraform block with the aws provider (hashicorp/aws ~> 6.0)\n# TODO 2: provider \"aws\" in eu-west-2\n# TODO 3: an S3 bucket for state (name must be globally unique!)\n# TODO 4: turn on versioning\n# TODO 5: block all public access\n"); FS.write(s, `${OD.ROOT}/terraform/README.md`, "# Infrastructure\n\n- `bootstrap/` makes the state bucket (run once, local state).\n- this folder is the main config (state in S3).\n"); },
       solution: [{ f: "terraform/bootstrap/main.tf", c: R.bootstrap }, "cd terraform/bootstrap", "terraform init", "terraform plan", "terraform apply", "yes", "cd ..", { f: "terraform/versions.tf", c: R.versionsNoHelm }, { f: "terraform/locals.tf", c: R.locals }, "terraform init", "cd ~/todo"],
       checks: (s) => { const b = s.aws.s3["listly-tfstate-111122223333"] || Object.values(s.aws.s3).find(() => true); const bs = Object.values(st(s, "terraform/bootstrap")).find((x) => x.type === "aws_s3_bucket"); const name = bs && bs.attrs.bucket; const B = name && s.aws.s3[name]; const c = tfCfg(s); let bk = null; if (c && c.cfg.backend) { bk = {}; for (const [k, v] of Object.entries(c.cfg.backend.block.attrs)) bk[k] = v.e.v; } const d = s.tf.dirs[`${OD.ROOT}/terraform`]; void b; return [chk("State bucket created by terraform/bootstrap", B), chk("Versioning is enabled on it", B && B.versioning), chk("Public access is blocked", B && B.publicBlock && Object.values(st(s, "terraform/bootstrap")).some((x) => x.type === "aws_s3_bucket_public_access_block")), chk("terraform/ uses that bucket as an s3 backend with encrypt + use_lockfile", bk && bk.bucket === name && bk.encrypt === true && bk.use_lockfile === true && bk.key && bk.region), chk("terraform init succeeded with the S3 backend", d && d.init && /"type":"s3"/.test(d.init.backend))]; },
       debrief: "Remote state + versioning + locking is the first thing any real Terraform setup needs. <code>use_lockfile = true</code> is the modern way (no DynamoDB table). Never commit <code>*.tfstate</code> to Git: it can contain secrets. And never edit state by hand; use <code>terraform state</code> commands.",
@@ -275,12 +275,12 @@
         what: "Add a <code>terraform</code> job to <code>.github/workflows/ci.yml</code>, run <code>terraform fmt</code> locally to tidy Leo's file, and get the PR green and merged.",
         why: "Formatting and validation are free checks that stop silly mistakes reaching main, and keep diffs readable for reviewers.",
         words: [["terraform fmt", "Rewrites files in the standard style. <code>-check</code> = only report (exit code 3 if anything's messy). <code>-recursive</code> = include sub-folders."], ["init -backend=false", "Downloads providers/modules without touching remote state. CI doesn't need (or get) access to state for these checks."], ["validate", "Checks syntax, references and argument names."], ["defaults.run.working-directory", "Run every step of a job inside a folder (terraform/)."]],
-        steps: ["Start a branch.", "Add a third CI job for Terraform. What does the runner need installed first?", "Which three Terraform commands check style, download providers <i>without</i> touching state, and check the config?", "Run the style command yourself to tidy Leo's file. Look at what changed.", "Commit, PR, merge."],
+        steps: ["Leo's change is on GitHub. Get it onto your laptop, then start a branch.", "Add a third CI job for Terraform. What does the runner need installed first?", "Which three Terraform commands check style, download providers <i>without</i> touching state, and check the config?", "Run the style command yourself to tidy Leo's file. Look at what changed.", "Commit, PR, merge."],
         traps: ["The runner doesn't come with terraform installed.", "A normal init would try to reach the state bucket."],
       },
       hints: ["hashicorp/setup-terraform installs it. defaults.run.working-directory saves you cd-ing.", "fmt has a check-only mode; init has a flag to skip the backend; validate checks the config.", "terraform fmt -recursive (on your laptop) tidies the files. git diff shows what moved."],
       nudges: ["Does CI have a Terraform job that checks formatting, inits without a backend and validates?", "Is Leo's outputs.tf formatted on main?", "Did it go through a PR with the Terraform checks?", "Is CI on main green?"],
-      pre: (s) => { FS.write(s, `${OD.ROOT}/terraform/outputs.tf`, R.outputsMessy); OD.gitCommitAll(s, "Add outputs", "leo"); },
+      pre: (s) => { OD.teammateCommit(s, { "terraform/outputs.tf": R.outputsMessy }, "Add outputs", "leo"); },
       solution: ["git switch -c ci/terraform-checks", { f: ".github/workflows/ci.yml", c: R.ci + R.ciTerraform }, "cd terraform", "terraform fmt -recursive", "cd ~/todo", "git diff --stat", ...PR("ci/terraform-checks", "CI: terraform fmt, init and validate").slice(1)],
       checks: (s) => { const files = remote(s); const tj = allWfs(files).flatMap((w) => Object.values(w.jobs || {})).find((j) => (j.steps || []).some((x) => typeof x.run === "string" && /terraform (fmt|validate)/.test(x.run))); const has = (re) => tj && (tj.steps || []).some((x) => typeof x.run === "string" && re.test(x.run)); const ok = lastRun(s, (r) => r.branch === "main" && r.event === "push" && r.jobs.some((j) => j.steps.some((x) => /terraform/.test(x.name)))); const pr = s.git.prs.find((p) => p.state === "merged" && OD.prChecks(s, p).some((r) => r.jobs.some((j) => j.steps.some((x) => /terraform validate/.test(x.name))))); return [chk("CI has a Terraform job: fmt -check, init -backend=false, validate", has(/fmt -check/) && has(/init.*-backend=false/) && has(/validate/)), chk("Leo's outputs.tf is formatted on main", files["terraform/outputs.tf"] && OD.tfFmt(files["terraform/outputs.tf"]) === files["terraform/outputs.tf"]), chk("Merged through a PR with the Terraform checks", pr), chk("CI on main is green", ok && ok.conclusion === "success")]; },
       debrief: "Cheap checks, run every time, forever. Real teams go further: <code>terraform plan</code> on PRs (posted as a comment, using a read-only role), Checkov/tfsec for security rules, and <code>apply</code> only from main. Your memos project already ran Checkov: same idea.",
@@ -377,7 +377,7 @@
       },
       hints: ["needs: makes a job wait for another. actions/checkout can use a different token.", "yq can set a YAML value in place. git config a bot name, commit, push origin main.", "A keyword like [skip ci] in a commit message stops workflows running for that push. The bot token is secrets.GITOPS_TOKEN."],
       nudges: ["Does the release workflow update charts/todo/values.yaml with the new tag?", "Is CI looping? Does the bot's commit skip CI?", "Does the chart on main point at an image that exists in ECR?", "Does the live site show v0.2.0 yet? (argocd app get todo)"],
-      pre: (s) => { const p = JSON.parse(OD.repoFile(s, "package.json")); p.version = "0.2.0"; FS.write(s, `${OD.ROOT}/package.json`, JSON.stringify(p, null, 2) + "\n"); const lock = JSON.parse(OD.repoFile(s, "package-lock.json")); lock.version = "0.2.0"; lock.packages[""].version = "0.2.0"; FS.write(s, `${OD.ROOT}/package-lock.json`, JSON.stringify(lock, null, 2) + "\n"); const id = OD.gitCommitAll(s, "Release v0.2.0: due dates (sam)", "sam"); OD.ciTrigger(s, "push", "main", id); s.gh.secrets.push({ name: "GITOPS_TOKEN", value: "simulated-deploy-bot-token" }); },
+      pre: (s) => { const main = remote(s); const p = JSON.parse(main["package.json"]); p.version = "0.2.0"; const lock = JSON.parse(main["package-lock.json"]); lock.version = "0.2.0"; lock.packages[""].version = "0.2.0"; const id = OD.teammateCommit(s, { "package.json": JSON.stringify(p, null, 2) + "\n", "package-lock.json": JSON.stringify(lock, null, 2) + "\n" }, "Release v0.2.0: due dates (sam)", "sam"); OD.ciTrigger(s, "push", "main", id); s.gh.secrets.push({ name: "GITOPS_TOKEN", value: "simulated-deploy-bot-token" }); },
       solution: ["git switch -c cd/bump-tag", { f: ".github/workflows/release.yml", c: R.release(R.bump) }, ...PR("cd/bump-tag", "Release: bump the chart's image tag after pushing").slice(1), "gh run list", "argocd app get todo", "curl -s https://todo.lab.listly.dev"],
       checks: (s) => { const files = remote(s); const steps = allWfs(files).flatMap(allSteps); const bumps = steps.some((x) => typeof x.run === "string" && /values\.yaml/.test(x.run) && /(yq|sed)/.test(x.run)); let tag = null; try { tag = String(window.jsyaml.load(files["charts/todo/values.yaml"] || "").image.tag); } catch { tag = null; } const r = get(s, `https://${OD.HOST}`); return [chk("Release workflow updates charts/todo/values.yaml with the new tag", bumps), chk("No CI loop (the bot's commit uses [skip ci])", !s.gh.loop && bumps), chk("The chart on main points at an image that exists in ECR", tag && (s.aws.ecr.todo || { images: {} }).images[tag]), chk("The live site runs v0.2.0", r.app && r.app.version === "0.2.0")]; },
       debrief: "You built a complete delivery loop: <b>merge → CI checks → image to ECR (OIDC) → tag bump in Git → ArgoCD sync → Recreate rollout</b>. Alternatives you should know by name: <b>ArgoCD Image Updater</b>, or a separate GitOps/config repo. And thanks to Recreate + one replica, the disk was never attached to two nodes at once.",
@@ -398,7 +398,7 @@
       },
       hints: ["The pod is in CreateContainerConfigError. The Events mention a non-numeric user.", "Kubernetes can only check a number (a uid). Our nextjs user's uid was set in the Dockerfile.", "Add runAsUser (and runAsGroup) with that number to the container's securityContext in the chart."],
       nudges: ["Is the pod Running and Ready? If not, what do its Events say?", "Are all of Jess's settings still there?", "Is the fix in Git and synced by ArgoCD?", "Are the beta testers' todos still there?"],
-      pre: (s) => { const p = OD.findPod(s, "todo", (OD.podsOf(s, "todo", "todo")[0] || {}).name); if (p && p.store) s.stores[p.store].todos = [{ id: 1, title: "Beta feedback: add due dates ✅", done: true }, { id: 2, title: "Invite 50 more beta users", done: false }]; FS.write(s, `${OD.ROOT}/charts/todo/templates/deployment.yaml`, R.deployment(R.secHardened)); OD.gitCommitAll(s, "Harden pod security context (#61)", "jess"); },
+      pre: (s) => { const p = OD.findPod(s, "todo", (OD.podsOf(s, "todo", "todo")[0] || {}).name); if (p && p.store) s.stores[p.store].todos = [{ id: 1, title: "Beta feedback: add due dates ✅", done: true }, { id: 2, title: "Invite 50 more beta users", done: false }]; const path = "charts/todo/templates/deployment.yaml", cur = remote(s)[path]; if (cur && /runAsNonRoot/.test(cur)) return; const hardened = (cur && OD.hardenTemplate(cur)) || R.deployment(R.secHardened); OD.teammateCommit(s, { [path]: hardened }, "Harden pod security context (#61)", "jess"); },
       solution: ["kubectl get pods -n todo", `kubectl describe pod ${"$(kubectl get pods -n todo -o name)"} -n todo`, "git pull", "git switch -c fix/run-as-user", { f: "charts/todo/templates/deployment.yaml", c: R.deployment(R.secFixed) }, ...PR("fix/run-as-user", "Set numeric runAsUser so runAsNonRoot can be verified").slice(1), "argocd app get todo", "curl -s https://todo.lab.listly.dev"],
       checks: (s) => { const d = OD.k8sGet(s, "Deployment", "todo", "todo"); const sc = OD.get(d, "spec.template.spec.containers.0.securityContext") || {}; const p = readyPod(s); const a = OD.argoApp(s, "todo"); const viaGit = a && a.sync === "Synced"; const r = get(s, `https://${OD.HOST}`); return [chk("The pod is Running and Ready again", p), chk("Jess's hardening is still there (runAsNonRoot, drop ALL, no privilege escalation)", sc.runAsNonRoot === true && sc.allowPrivilegeEscalation === false && (OD.get(sc, "capabilities.drop") || []).includes("ALL")), chk("Fixed through Git (ArgoCD Synced + Healthy)", viaGit && a.health === "Healthy"), chk("The beta testers' todos survived", r.app && (s.stores[r.app.store] || { todos: [] }).todos.some((t) => /Invite 50/.test(t.title)))]; },
       debrief: "Security and reliability aren't opposites: you kept the hardening AND restored service. The deeper fix is <code>USER 1001</code> (numeric) in the Dockerfile, so every environment can verify it. Bonus points: add a CI check (e.g. kube-score, Kyverno or Checkov on the chart) so this is caught before merge next time.",
@@ -426,6 +426,41 @@
     },
   ];
   OD.TICKETS = T;
+
+  // Add Jess's hardening to the first container of a Deployment template, keeping everything else as written.
+  // Returns null if the template doesn't have a recognisable container (the caller falls back to the reference chart).
+  OD.hardenTemplate = (tpl) => {
+    if (/runAsNonRoot/.test(tpl)) return null;
+    const lines = tpl.split("\n");
+    const i = lines.findIndex((l) => /^\s*(- )?image:\s*\S/.test(l));
+    if (i < 0) return null;
+    const m = /^(\s*)(- )?/.exec(lines[i]); const ind = m[1] + (m[2] ? "  " : "");
+    let end = i + 1; // the container's block: following lines indented at least as deep (or blank)
+    while (end < lines.length && (!lines[end].trim() || lines[end].startsWith(ind) && !lines[end].startsWith(ind.slice(0, -2) + "- ") || /^\s*\{\{-?\s*(toYaml|include|end|if|with|range|else)/.test(lines[end].trim()) && lines[end].search(/\S/) >= ind.length)) end++;
+    const sc = lines.slice(i, end).findIndex((l) => l === `${ind}securityContext:` || l.startsWith(`${ind}securityContext:`) && !l.slice((ind + "securityContext:").length).trim());
+    const add = [["runAsNonRoot", "true"], ["allowPrivilegeEscalation", "false"]];
+    if (sc >= 0) {
+      const at = i + sc, body = lines.slice(at + 1, end).filter((l) => l.startsWith(ind + "  "));
+      const ins = add.filter(([k]) => !body.some((l) => l.trim().startsWith(k + ":"))).map(([k, v]) => `${ind}  ${k}: ${v}`);
+      if (!body.some((l) => l.trim().startsWith("capabilities:"))) ins.push(`${ind}  capabilities:`, `${ind}    drop: ["ALL"]`);
+      lines.splice(at + 1, 0, ...ins);
+    } else lines.splice(i + 1, 0, `${ind}securityContext:`, ...add.map(([k, v]) => `${ind}  ${k}: ${v}`), `${ind}  capabilities:`, `${ind}    drop: ["ALL"]`);
+    const out = lines.join("\n");
+    // make sure the chart still renders the way we expect
+    try { const files = {}; files["Chart.yaml"] = OD.REF.chartYaml; files["values.yaml"] = OD.REF.values("x"); files["templates/deployment.yaml"] = out; const r = OD.helmRender(files, { release: "todo" }); const d = (r.docs || []).find((x) => x.kind === "Deployment"); if (!d || OD.get(d, "spec.template.spec.containers.0.securityContext.runAsNonRoot") !== true) return null; } catch { return null; }
+    return out;
+  };
+
+  // Start ticket t from YOUR finished previous ticket (files, git, laptop, cloud), not the team's reference.
+  OD.carryWorld = (prev, t) => {
+    const s = OD.clone(prev);
+    s.cwd = OD.ROOT; s.pending = null; s.log = []; s.last = null;
+    if (s.git && s.git.index === undefined) s.git.index = null;
+    if (t.pre) t.pre(s);
+    for (const h of OD.after) h(s);
+    s.log = [];
+    return s;
+  };
 
   // ------------------------------------------------------------------ building each ticket's starting world
   // Ticket k starts from: a fresh laptop + repo, then every earlier ticket's pre() and reference solution replayed.

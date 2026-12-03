@@ -44,6 +44,21 @@
     G(s).head.main = id; G(s).remote.main = id; G(s).index = null;
     return id;
   };
+  // A teammate merges a change into main on GitHub, touching only the files they changed (content null = delete).
+  // Like real life, your laptop only gets it when you pull. If you're on an untouched, up-to-date main,
+  // we fast-forward for you, exactly as if you'd just run git pull.
+  OD.teammateCommit = (s, files, msg, author) => {
+    const g = G(s), base = g.remote.main, tree = { ...g.commits[base].tree };
+    for (const [rel, content] of Object.entries(files)) { if (content === null) delete tree[rel]; else tree[rel] = blob(s, content); }
+    const id = OD.gitCommit(s, tree, msg, base, author);
+    g.remote.main = id;
+    const st = status(s);
+    if (g.branch === "main" && g.head.main === base && !st.staged.length && !st.unstaged.length) {
+      g.head.main = id; g.index = null;
+      for (const [rel, content] of Object.entries(files)) { if (content === null) FS.rm(s, `${OD.ROOT}/${rel}`); else FS.write(s, `${OD.ROOT}/${rel}`, content); }
+    }
+    return id;
+  };
   const isAncestor = (s, anc, desc) => { let c = desc; let n = 0; while (c && n++ < 500) { if (c === anc) return true; c = (G(s).commits[c] || {}).parent; } return anc === null || anc === undefined; };
   OD.isAncestor = isAncestor;
 
