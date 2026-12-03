@@ -53,7 +53,7 @@
     const push = () => { if (has) out.push({ w: cur, q: quoted }); cur = ""; has = false; quoted = false; };
     for (let i = 0; i < line.length; i++) {
       const c = line[i];
-      if (q) { if (c === q) q = null; else if (q === '"' && c === "\\" && i + 1 < line.length && /["\\$`]/.test(line[i + 1])) cur += line[++i]; else cur += c; continue; }
+      if (q) { if (c === q) q = null; else if (q === '"' && c === "\\" && i + 1 < line.length && /["\\$`]/.test(line[i + 1])) cur += line[i + 1] === "$" ? (i++, "\u0001") : line[++i]; else cur += q === "'" && c === "$" ? "\u0001" : c; continue; }
       if (c === "'" || c === '"') { q = c; has = true; quoted = true; continue; }
       if (c === "\\" && i + 1 < line.length) { cur += line[++i]; has = true; continue; }
       if (c === "#" && !has) break;
@@ -63,7 +63,8 @@
       if (c === "|") { push(); out.push({ op: "|" }); continue; }
       if (c === ";") { push(); out.push({ op: ";" }); continue; }
       if (c === ">") { push(); if (line[i + 1] === ">") { out.push({ op: ">>" }); i++; } else out.push({ op: ">" }); continue; }
-      if (c === "2" && line[i + 1] === ">" && !has) { out.push({ op: "2>" }); i++; if (line[i + 1] === "&" && line[i + 2] === "1") i += 2; continue; }
+      if (c === "2" && line[i + 1] === ">" && !has) { i++; if (line[i + 1] === "&" && line[i + 2] === "1") { i += 2; out.push({ op: "2>&1" }); } else out.push({ op: "2>" }); continue; }
+      if (c === "&" && line[i + 1] === ">" ) { push(); out.push({ op: "&>" }); i++; continue; }
       cur += c; has = true;
     }
     if (q) out.push({ w: cur, q: true });
@@ -172,12 +173,16 @@
   OD.commands = {};
   OD.after = []; // hooks run after every command line (e.g. controllers reconciling)
 
+  const unprot = (w) => String(w).replace(/\u0001/g, "$");
+  OD.unprot = unprot;
   const expandVars = (s, w, extra = {}) => w
     .replace(/\$\(pwd\)|\$\{PWD\}|\$PWD/g, s.cwd)
     .replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (m, a, b) => { const k = a || b; return extra[k] ?? s.env[k] ?? ""; });
 
   // command substitution $(...) for things like $(aws ecr get-login-password)
-  const substitute = (s, line) => line.replace(/\$\(([^()]+)\)/g, (m, inner) => (inner.trim() === "pwd" ? s.cwd : String(execLine(s, inner, true).out || "").trim()));
+  // (bash: a failing $(...) in a plain assignment makes the assignment fail too, which stops a CI step)
+  let subCode = 0;
+  const substitute = (s, line) => { subCode = 0; return line.replace(/\$\(([^()]+)\)/g, (m, inner) => { if (inner.trim() === "pwd") return s.cwd; const r = execLine(s, inner, true); subCode = r.code || 0; return String(r.out || "").replace(/\n+$/, "").replace(/\$/g, "\u0001"); }); };
 
   function execSimple(s, words, stdin) {
     if (!words.length) return OD.ok();
@@ -197,25 +202,31 @@
     let out = [], code = 0, i = 0, skip = false, editor = null, extra = {};
     while (i < toks.length) {
       // collect a pipeline up to && || ;
-      const pipe = [[]]; let redirect = null;
+      const pipe = [[]]; let redirect = null, errTo = null, both = false;
       for (; i < toks.length && !["&&", "||", ";"].includes(toks[i].op); i++) {
         const t = toks[i];
         if (t.op === "|") pipe.push([]);
-        else if (t.op === ">" || t.op === ">>") { redirect = { mode: t.op, path: toks[i + 1] && toks[i + 1].w }; i++; }
-        else if (t.op === "2>") { i++; }
-        else pipe[pipe.length - 1].push(t.q ? t.w : expandVars(s, t.w, extra));
+        else if (t.op === ">" || t.op === ">>") { const w = toks[i + 1] && toks[i + 1].w; if (w === "&2") errTo = "&2"; else redirect = { mode: t.op, path: w && unprot(expandVars(s, w, extra)) }; i++; }
+        else if (t.op === "2>") { errTo = toks[i + 1] && toks[i + 1].w !== undefined ? unprot(expandVars(s, toks[i + 1].w, extra)) : null; i++; }
+        else if (t.op === "&>") { redirect = { mode: ">", path: toks[i + 1] && unprot(expandVars(s, toks[i + 1].w, extra)) }; both = true; i++; }
+        else if (t.op === "2>&1") { both = true; }
+        else if (t.w !== undefined) pipe[pipe.length - 1].push(unprot(expandVars(s, t.w, extra)));
       }
       const op = toks[i] && toks[i].op; i++;
       if (!skip) {
         let stdin = null, r = OD.ok();
         for (const words of pipe) { r = execSimple(s, words, stdin); stdin = r.out ?? ""; if (r.editor) editor = r.editor; }
         code = r.code || 0;
+        if (!code && subCode && pipe.length === 1 && pipe[0].length === 1 && /^[A-Za-z_]\w*=/.test(pipe[0][0])) code = subCode;
         let text = r.out || "";
+        // a failing command's message is "stderr": 2>FILE captures it, 2>/dev/null hides it
+        if (code && errTo && errTo !== "&2" && !both) { const ep = OD.fs.norm(s, errTo); if (ep !== "/dev/null") OD.fs.write(s, ep, text + (text && !text.endsWith("\n") ? "\n" : "")); text = ""; }
+        else if (!code && errTo && errTo !== "&2" && errTo !== "/dev/null") { const ep = OD.fs.norm(s, errTo); if (OD.fs.read(s, ep) === null) OD.fs.write(s, ep, ""); }
         if (redirect && redirect.path) {
-          const p = OD.fs.norm(s, expandVars(s, redirect.path));
-          if (p === "/dev/null") text = "";
+          const p = OD.fs.norm(s, redirect.path);
+          if (p === "/dev/null") text = code && !both ? text : "";
           else if (!OD.fs.isDir(s, OD.fs.parent(p))) { text = `zsh: no such file or directory: ${redirect.path}`; code = 1; }
-          else { OD.fs.write(s, p, (redirect.mode === ">>" ? OD.fs.read(s, p) || "" : "") + (code ? "" : text + (text && !text.endsWith("\n") ? "\n" : ""))); text = code ? text : ""; }
+          else { const keep = code && !both; OD.fs.write(s, p, (redirect.mode === ">>" ? OD.fs.read(s, p) || "" : "") + (keep ? "" : text + (text && !text.endsWith("\n") ? "\n" : ""))); text = keep ? text : ""; }
         }
         if (text) out.push(text);
         if (r.pending) { s.pending = r.pending; break; }
@@ -227,6 +238,57 @@
     return { out: out.join("\n"), code, editor };
   }
   OD.execLine = execLine;
+
+  // A bash script (a CI `run:` block, a Makefile recipe): line continuations, comments, if/elif/else/fi and exit.
+  // opts.errexit = stop at the first failing command, like GitHub's `bash -e`.
+  OD.runScript = (s, text, opts = {}) => {
+    const lines = []; let buf = "";
+    for (const raw of String(text).split("\n")) { if (/\\\s*$/.test(raw)) { buf += raw.replace(/\\\s*$/, " "); continue; } buf += raw; if (buf.trim() && !/^\s*#/.test(buf)) lines.push(buf.trim()); buf = ""; }
+    if (buf.trim()) lines.push(buf.trim());
+    // one-line forms: `if X; then Y; else Z; fi` → separate statements (split on ; outside quotes and $(...))
+    const split = (l) => { const parts = []; let cur = "", q = null, d = 0; for (let i = 0; i < l.length; i++) { const c = l[i]; if (q) { if (c === q) q = null; cur += c; continue; } if (c === "'" || c === '"') { q = c; cur += c; continue; } if (c === "(") d++; if (c === ")") d--; if (c === ";" && !d && l[i + 1] !== ";") { parts.push(cur); cur = ""; continue; } cur += c; } parts.push(cur); return parts.map((x) => x.trim()).filter(Boolean); };
+    const flat = [];
+    for (const l of lines) for (let seg of split(l)) {
+      for (;;) { const m = /^(then|else|do)\s+(.+)$/.exec(seg); if (!m) break; flat.push(m[1]); seg = m[2]; }
+      flat.push(seg);
+    }
+    lines.length = 0; lines.push(...flat);
+    // parse into a tree
+    const root = { body: [] }, stack = [root]; let err = null;
+    const top = () => stack[stack.length - 1];
+    const cond = (t) => t.trim();
+    for (const l of lines) {
+      if (/^if\s/.test(l)) { const node = { if: [{ cond: cond(l.slice(3)), body: [] }], else: null }; top().body.push(node); stack.push({ node, body: node.if[0].body }); continue; }
+      if (/^elif\s/.test(l)) { const f = top(); if (!f.node) { err = "syntax error near unexpected token `elif'"; break; } const br = { cond: cond(l.slice(5)), body: [] }; f.node.if.push(br); f.body = br.body; continue; }
+      if (l === "then") continue;
+      if (l === "else") { const f = top(); if (!f.node) { err = "syntax error near unexpected token `else'"; break; } f.node.else = []; f.body = f.node.else; continue; }
+      if (l === "fi") { if (!top().node) { err = "syntax error near unexpected token `fi'"; break; } stack.pop(); continue; }
+      top().body.push({ cmd: l });
+    }
+    if (!err && stack.length > 1) err = "syntax error: unexpected end of file (an `if` is missing its `fi`)";
+    const out = [];
+    if (err) return { code: 2, out: `${opts.name || "script"}: line ${lines.length}: ${err}`, lines: out };
+    let exited = null;
+    const run = (body) => {
+      for (const n of body) {
+        if (exited !== null) return;
+        if (n.cmd) {
+          const m = /^exit(?:\s+(\d+))?\s*;?$/.exec(n.cmd);
+          if (m) { exited = Number(m[1] || 0); return; }
+          const r = execLine(s, n.cmd);
+          if (r.out) out.push(r.out);
+          if (opts.onLine) opts.onLine(n.cmd, r);
+          if (r.code && opts.errexit) { exited = r.code; return; }
+          continue;
+        }
+        let done = false;
+        for (const br of n.if) { const r = execLine(s, br.cond); if (r.out) out.push(r.out); if (!r.code) { run(br.body); done = true; break; } }
+        if (!done && n.else) run(n.else);
+      }
+    };
+    run(root.body);
+    return { code: exited || 0, out: out.join("\n") };
+  };
 
   OD.run = (s, line) => {
     line = String(line);
