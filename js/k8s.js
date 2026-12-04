@@ -148,7 +148,7 @@
     const P = (evl && evl.providerCfg && evl.providerCfg.helm) || null;
     if (!s.aws.eks) return { err: `Kubernetes cluster unreachable: Get "https://…/version": dial tcp: lookup on 127.0.0.53:53: no such host (the EKS cluster doesn't exist yet)` };
     if (!P || !(P.kubernetes && (P.kubernetes.host || P.kubernetes.config_path))) return { err: "Kubernetes cluster unreachable: invalid configuration: no configuration has been provided, try setting KUBERNETES_MASTER environment variable\n\n(Add a provider \"helm\" { kubernetes = { host = module.eks.cluster_endpoint … } } block so Helm knows which cluster to talk to.)" };
-    if (opts && opts.first && s.aws.eks._createdTick === s.tick && !(a.depends_on || []).some((d) => /^module\.eks$/.test(d))) return { err: `namespaces is forbidden: User "arn:aws:sts::${OD.ACCT}:assumed-role/AWSReservedSSO_PlatformEngineer_4f1c/dev@listly.dev" cannot create resource "namespaces" in API group "" at the cluster scope\n\n(Helm ran before the cluster finished granting you admin access. Add depends_on = [module.eks] to every helm_release, then apply again.)` };
+    if (opts && opts.first && s.aws.eks._createdTick === s.tick && !(a.depends_on || []).some((d) => /^module\.eks$/.test(d))) return { err: `namespaces is forbidden: User "arn:aws:sts::${OD.ACCT}:assumed-role/AWSReservedSSO_PlatformEngineer_4f1c/dev" cannot create resource "namespaces" in API group "" at the cluster scope\n\n(Helm ran before the cluster finished granting you admin access. Add depends_on = [module.eks] to every helm_release, then apply again.)` };
     return helmApply(s, { name: a.name, chart: a.chart, repo: a.repository, ns: a.namespace || "default", createNs: !!a.create_namespace, attrs: a, by: "terraform" });
   };
   function helmApply(s, r) {
@@ -196,7 +196,7 @@
     if (!rel) return { secs: 1 };
     delete K(s).helm[id];
     for (const [k, o] of Object.entries(K(s).objects)) if (o._by === "helm:" + a.name) { delete K(s).objects[k]; }
-    for (const lb of s.aws.elbs || []) if (lb.owner === id) lb.deleting = s.tick;
+    for (const lb of s.aws.elbs || []) if (lb.owner === id) lb.deleting = OD.now(s) + 90;
     if (rel.chart === "cert-manager") delete (K(s).crds || {})["cert-manager"];
     if (rel.chart === "argo-cd") delete (K(s).crds || {}).argocd;
     return { secs: 12 };
@@ -302,7 +302,7 @@
       if (access.includes("ReadWriteMany")) return { phase: "Pending", reason: "ProvisioningFailed", msg: `failed to provision volume with StorageClass "${scName}": rpc error: code = InvalidArgument desc = Volume capabilities MULTI_NODE_MULTI_WRITER not supported (EBS volumes attach to one node at a time: use ReadWriteOnce)`, sc: scName };
       const v = { id: "vol-0" + OD.hash(id + s.tick).slice(0, 16), pvcKey: id, pvc: name, size: String(OD.get(pvc, "spec.resources.requests.storage") || "1Gi"), sc: scName, pv: `pvc-${OD.hash(id)}-${OD.hash(id + "x").slice(0, 4)}-4d2a-8f5f-${OD.hash(id + "y")}` };
       s.aws.volumes = s.aws.volumes || []; s.aws.volumes.push(v);
-      const store = "pvc:" + id; if (!s.stores[store]) s.stores[store] = { todos: [] };
+      const store = "pvc:" + id; if (!s.stores[store]) s.stores[store] = { memos: [] };
       return { phase: "Bound", vol: v, sc: scName };
     }
     return { phase: "Pending", reason: "ProvisioningFailed", msg: `no volume plugin matched for provisioner ${prov}` };
@@ -314,9 +314,11 @@
   function imageLookup(s, ref) {
     const r = OD.parseRef(ref);
     if (r.repo.startsWith(OD.ECR + "/")) { const repo = s.aws.ecr[r.repo.slice(OD.ECR.length + 1)]; return { img: repo && repo.images[r.tag], ecr: true, repoExists: !!repo }; }
+    const pub = OD.publicImage(ref); if (pub) return { img: pub, ecr: false };
     if (/^(registry\.k8s\.io|quay\.io|docker\.io|ghcr\.io)\//.test(ref) || /^(nginx|busybox|redis)(:|$)/.test(ref)) return { img: { generic: true }, ecr: false };
     return { img: null, ecr: false };
   }
+  OD.clusterIP = (svc) => { const h = OD.hash(`${svc.metadata.namespace}/${svc.metadata.name}`); return `172.20.${parseInt(h.slice(0, 2), 16)}.${1 + (parseInt(h.slice(2, 4), 16) % 254)}`; };
   function podFor(s, d, hash, idx, prev) {
     const ns = d.metadata.namespace, ps = OD.get(d, "spec.template.spec") || {}, c = (ps.containers || [])[0] || {};
     const name = `${d.metadata.name}-${hash.slice(0, 9)}-${OD.suffix(d.metadata.name + hash + idx + (prev ? "p" : ""), 5)}`;
@@ -347,7 +349,7 @@
       return P;
     }
     if (L.img.generic) { P.phase = "Running"; P.ready = true; return P; }
-    P.events.push(["Normal", "Pulled", `Successfully pulled image "${c.image}" in 4.1s (4.1s including waiting). Image size: ${Math.round(L.img.size * 0.4 * 1e6)} bytes.`]);
+    P.events.push(["Normal", "Pulled", `Successfully pulled image "${c.image}" in 4.1s (4.1s including waiting). Image size: ${Math.round(L.img.size * 0.38 * 1e6)} bytes.`]);
     // env
     const env = {};
     for (const e of c.env || []) {
@@ -355,12 +357,17 @@
       else if (e.valueFrom && (e.valueFrom.secretKeyRef || e.valueFrom.configMapKeyRef)) { const r = e.valueFrom.secretKeyRef || e.valueFrom.configMapKeyRef, kind = e.valueFrom.secretKeyRef ? "Secret" : "ConfigMap"; const o = getObj(s, kind, ns, r.name); if (!o) { P.reason = "CreateContainerConfigError"; P.events.push(["Warning", "Failed", `Error: ${lc(kind)} "${r.name}" not found`]); return P; } env[e.name] = kind === "Secret" ? (o.stringData || {})[r.key] || "***" : (o.data || {})[r.key]; }
     }
     for (const ef of c.envFrom || []) { const r = ef.configMapRef || ef.secretRef; const kind = ef.configMapRef ? "ConfigMap" : "Secret"; const o = getObj(s, kind, ns, r.name); if (!o) { P.reason = "CreateContainerConfigError"; P.events.push(["Warning", "Failed", `Error: ${lc(kind)} "${r.name}" not found`]); return P; } Object.assign(env, o.data || {}, o.stringData || {}); }
-    if (ps.enableServiceLinks !== false) for (const svc of objs(s, "Service", ns)) { const n = svc.metadata.name.toUpperCase().replace(/-/g, "_"); env[`${n}_SERVICE_HOST`] = "172.20.0.10"; env[`${n}_PORT`] = `tcp://172.20.0.10:${(svc.spec.ports || [{}])[0].port}`; }
+    if (ps.enableServiceLinks !== false) for (const svc of objs(s, "Service", ns)) {
+      const n = svc.metadata.name.toUpperCase().replace(/-/g, "_"), ip = OD.clusterIP(svc), p0 = (svc.spec.ports || [{}])[0].port;
+      const links = { [`${n}_SERVICE_HOST`]: ip, [`${n}_SERVICE_PORT`]: String(p0), [`${n}_PORT`]: `tcp://${ip}:${p0}`, [`${n}_PORT_${p0}_TCP`]: `tcp://${ip}:${p0}`, [`${n}_PORT_${p0}_TCP_PROTO`]: "tcp", [`${n}_PORT_${p0}_TCP_PORT`]: String(p0), [`${n}_PORT_${p0}_TCP_ADDR`]: ip };
+      for (const [k, v] of Object.entries(links)) if (!(c.env || []).some((e) => e.name === k)) env[k] = v;
+    }
     const psc = ps.securityContext || {}, csc = c.securityContext || {};
     const runAsUser = csc.runAsUser ?? psc.runAsUser;
     const mem = String(OD.get(c, "resources.limits.memory") || "");
     const memMi = /Gi$/.test(mem) ? parseFloat(mem) * 1024 : /Mi$/.test(mem) ? parseFloat(mem) : /M$/.test(mem) ? parseFloat(mem) : mem ? Number(mem) / 1048576 : 0;
-    const b = OD.boot(s, L.img, { env, mounts, user: runAsUser != null ? String(runAsUser) : null, runAsNonRoot: csc.runAsNonRoot ?? psc.runAsNonRoot, fsGroup: psc.fsGroup, readOnlyRoot: csc.readOnlyRootFilesystem, strictArch: true, nodeArch: "amd64", cmd: c.command ? [...c.command, ...(c.args || [])] : null, hostname: name });
+    P.env = { ...(L.img.env || {}), ...env };
+    const b = OD.boot(s, L.img, { env, mounts, podName: name, user: runAsUser != null ? String(runAsUser) : null, runAsNonRoot: csc.runAsNonRoot ?? psc.runAsNonRoot, fsGroup: psc.fsGroup, readOnlyRoot: csc.readOnlyRootFilesystem, strictArch: true, nodeArch: "amd64", cmd: c.command ? [...c.command, ...(c.args || [])] : null, hostname: name });
     P.boot = b;
     if (b.createErr) { P.reason = b.reason && b.reason.startsWith("nonroot") ? "CreateContainerConfigError" : "CreateContainerError"; P.events.push(["Warning", "Failed", `Error: ${b.createErr}`]); return P; }
     P.events.push(["Normal", "Created", `Created container: ${c.name}`], ["Normal", "Started", `Started container ${c.name}`]);
@@ -370,13 +377,13 @@
     if (prev && prev.node && prev.node !== node && mounts.some((m) => m.rwo)) { const m = mounts.find((x) => x.rwo); P.phase = "Pending"; P.reason = "ContainerCreating"; P.events.splice(1); P.events.push(["Warning", "FailedAttachVolume", `Multi-Attach error for volume "${m.pvName}" Volume is already exclusively attached to one node and can't be attached to another`]); P.multiAttach = true; return P; }
     P.phase = "Running"; P.logs = b.logs.join("\n");
     const ports = c.ports || [];
-    const probe = (p) => { if (!p) return { ok: true }; const g = p.httpGet || p.tcpSocket; if (!g) return { ok: true }; let port = g.port; if (typeof port === "string" && !/^\d+$/.test(port)) { const np = ports.find((x) => x.name === port); if (!np) return { ok: false, msg: `port "${port}" isn't a named containerPort` }; port = np.containerPort; } if (Number(port) !== b.port) return { ok: false, msg: `Get "http://${P.ip}:${port}${g.path || "/"}": dial tcp ${P.ip}:${port}: connect: connection refused` }; if (p.httpGet) { const path = g.path || "/"; if (path !== "/" && !path.startsWith("/_next/static")) return { ok: false, msg: `HTTP probe failed with statuscode: 404 (${path} doesn't exist in this app; use /)` }; if (b.err500) { P.logs += `\n ⨯ ${b.err500}`; return { ok: false, msg: "HTTP probe failed with statuscode: 500" }; } } return { ok: true }; };
+    const probe = (p) => { if (!p) return { ok: true }; const g = p.httpGet || p.tcpSocket; if (!g) return { ok: true }; let port = g.port; if (typeof port === "string" && !/^\d+$/.test(port)) { const np = ports.find((x) => x.name === port); if (!np) return { ok: false, msg: `port "${port}" isn't a named containerPort` }; port = np.containerPort; } if (Number(port) !== b.port) return { ok: false, msg: `Get "http://${P.ip}:${port}${g.path || "/"}": dial tcp ${P.ip}:${port}: connect: connection refused` }; if (p.httpGet) { const path = g.path || "/"; const code = OD.memosResponse(s, { frontend: b.frontend }, new URL("http://x" + path)).status; if (code >= 400) return { ok: false, msg: `HTTP probe failed with statuscode: ${code}${code === 404 ? ` (${path} doesn't exist in memos; /healthz does)` : ""}` }; } return { ok: true }; };
     const rp = probe(c.readinessProbe), lp = probe(c.livenessProbe);
     if (!lp.ok) { P.reason = "CrashLoopBackOff"; P.restarts = 6; P.events.push(["Warning", "Unhealthy", `Liveness probe failed: ${lp.msg}`], ["Normal", "Killing", `Container ${c.name} failed liveness probe, will be restarted`]); return P; }
     if (!rp.ok) { P.events.push(["Warning", "Unhealthy", `Readiness probe failed: ${rp.msg}`]); return P; }
     P.ready = true;
     P.store = b.store || "pod:" + name;
-    if (!s.stores[P.store]) s.stores[P.store] = { todos: [] };
+    if (!s.stores[P.store]) s.stores[P.store] = { memos: [] };
     return P;
   }
   function nodeList(s) {
@@ -419,14 +426,11 @@
     const all = [];
     for (const d of objs(s, "Deployment", ns)) { const ds = depStatus(s, d); for (const p of ds.pods) if (Object.entries(sel).every(([k, v]) => p.labels[k] === v)) all.push(p); }
     const port = (svc.spec.ports || [])[0] || {};
-    const ready = all.filter((p) => {
-      if (!p.ready) return false;
-      if (!p.boot) return true;
-      let tp = port.targetPort ?? port.port;
-      if (typeof tp === "string" && !/^\d+$/.test(tp)) { const d = getObj(s, "Deployment", ns, p.deploy); const cp = (OD.get(d, "spec.template.spec.containers.0.ports") || []).find((x) => x.name === tp); tp = cp ? cp.containerPort : -1; }
-      return Number(tp) === p.boot.port;
-    });
-    return { ready, all, port };
+    const ready = all.filter((p) => p.ready);
+    let tp = port.targetPort ?? port.port;
+    const tpOf = (p) => { if (typeof tp === "string" && !/^\d+$/.test(tp)) { const d = getObj(s, "Deployment", ns, p.deploy); const cp = (OD.get(d, "spec.template.spec.containers.0.ports") || []).find((x) => x.name === tp); return cp ? cp.containerPort : -1; } return Number(tp); };
+    const listening = ready.filter((p) => !p.boot || tpOf(p) === p.boot.port);
+    return { ready, all, port, listening, tpOf };
   }
   const lbFor = (s, svc) => (s.aws.elbs || []).find((l) => l.svc === `${svc.metadata.namespace}/${svc.metadata.name}` && !l.deleting);
   function ingressAddr(s, ing) {
@@ -448,11 +452,11 @@
       if (!pub.length) { ev(s, ref, "Warning", "SyncLoadBalancerFailed", "Error syncing load balancer: failed to ensure load balancer: could not find any suitable subnets for creating the ELB (public subnets need the tag kubernetes.io/role/elb = 1)"); continue; }
       const nlb = (OD.get(svc, "metadata.annotations") || {})["service.beta.kubernetes.io/aws-load-balancer-type"] === "nlb";
       const id = OD.hash(ref).slice(0, 8) + OD.hash(ref + "2").slice(0, 8) + OD.hash(ref + "3").slice(0, 8);
-      s.aws.elbs = (s.aws.elbs || []).filter((l) => !(l.deleting && l.deleting < s.tick));
+      s.aws.elbs = (s.aws.elbs || []).filter((l) => !(l.deleting && l.deleting <= OD.now(s)));
       s.aws.elbs.push({ name: `a${id}`.slice(0, 32), dns: `a${id}-${parseInt(OD.hash(id), 16) % 2000000000}.elb.${OD.REGION}.amazonaws.com`, type: nlb ? "network" : "classic", svc: `${svc.metadata.namespace}/${svc.metadata.name}`, owner: (svc._by || "").startsWith("helm:") ? `${svc.metadata.namespace}/${svc._by.slice(5)}` : null });
       ev(s, ref, "Normal", "EnsuredLoadBalancer", "Ensured load balancer");
     }
-    s.aws.elbs = (s.aws.elbs || []).filter((l) => !(l.deleting && l.deleting < s.tick));
+    s.aws.elbs = (s.aws.elbs || []).filter((l) => !(l.deleting && l.deleting <= OD.now(s)));
     // cert-manager: Certificates for annotated ingresses
     const cm = K(s).helm["cert-manager/cert-manager"] || Object.values(K(s).helm).find((r) => r.chart === "cert-manager");
     for (const ing of objs(s, "Ingress")) {
@@ -472,12 +476,17 @@
             else if (!acme.email) status.msg = "Failed to register ACME account: an email address is required (spec.acme.email)";
             else if (solver.dns01 && solver.dns01.route53) {
               const sa = getObj(s, "ServiceAccount", cm.ns, "cert-manager");
-              const zone = s.aws.route53[OD.ZONE];
+              const host = (t.hosts || [])[0] || "";
+              const zone = OD.zoneFor(s, host) || s.aws.route53[OD.ZONE];
               const r = OD.irsaCheck(s, cm.ns, "cert-manager", sa && (OD.get(sa, "metadata.annotations") || {})["eks.amazonaws.com/role-arn"], "cert-manager", zone.id);
               if (!r.ok) status.msg = `Waiting for DNS-01 challenge propagation: error getting route53 credentials: ${r.err}`;
-              else status.ready = true;
+              else {
+                const look = OD.dnsLookup(s, `_acme-challenge.${host}`, "TXT", { challenge: true });
+                if (look.nx) { status.msg = `The certificate request has failed to complete and will be retried: Failed to wait for order resource "${t.secretName}-1-${OD.hash(host).slice(0, 10)}" to become ready: order is in "errored" state: Failed to finalize Order: 400 urn:ietf:params:acme:error:dns :: DNS problem: NXDOMAIN looking up TXT for _acme-challenge.${host} - check that a DNS record exists for this domain`; status.nx = look; }
+                else status.ready = true;
+              }
             } else if (solver.http01) {
-              const dnsOk = (t.hosts || []).every((h) => s.aws.route53[OD.ZONE].records[h]);
+              const dnsOk = (t.hosts || []).every((h) => { const r = OD.resolveDNS(s, h); return r && !r.nx; });
               if (!dnsOk) status.msg = `Waiting for HTTP-01 challenge propagation: failed to perform self check GET request 'http://${(t.hosts || [])[0]}/.well-known/acme-challenge/…': dial tcp: lookup ${(t.hosts || [])[0]}: no such host`;
               else status.ready = true;
             } else status.msg = "no configured challenge solvers can be used for this challenge";
@@ -485,7 +494,7 @@
           }
         }
         cert.status = status;
-        if ((t.hosts || []).some((h) => !h.endsWith(OD.ZONE) && h !== OD.ZONE)) { cert.status = { ready: false, msg: `the host isn't in our DNS zone (${OD.ZONE})` }; }
+        if ((t.hosts || []).some((h) => !OD.zoneFor(s, h))) { cert.status = { ready: false, msg: `none of your Route 53 hosted zones (${Object.keys(s.aws.route53).join(", ")}) covers this host` }; }
         put(s, cert, "cert-manager");
         K(s).objects[key("Certificate", ns, t.secretName)].status = cert.status;
         if (cert.status.ready && !getObj(s, "Secret", ns, t.secretName)) put(s, { apiVersion: "v1", kind: "Secret", type: "kubernetes.io/tls", metadata: { name: t.secretName, namespace: ns }, data: { "tls.crt": "LS0t…", "tls.key": "LS0t…" }, _staging: cert.status.staging }, "cert-manager");
@@ -500,12 +509,18 @@
       const provider = OD.get(v, "provider.name") || (typeof v.provider === "string" ? v.provider : null);
       const filters = v.domainFilters || [];
       const sa = getObj(s, "ServiceAccount", xd.ns, "external-dns");
-      const zone = s.aws.route53[OD.ZONE];
+      const zone = s.aws.route53[(filters[0] && s.aws.route53[filters[0]]) ? filters[0] : OD.ZONE] || s.aws.route53[OD.ZONE];
       if (provider !== "aws") K(s).xdnsErr = `provider "${provider || "(not set)"}" isn't aws: set provider.name: aws`;
       else {
         const r = OD.irsaCheck(s, xd.ns, "external-dns", sa && (OD.get(sa, "metadata.annotations") || {})["eks.amazonaws.com/role-arn"], "external-dns", zone.id);
         if (!r.ok) K(s).xdnsErr = `failed to list hosted zones: ${r.err}`;
-        else for (const ing of objs(s, "Ingress")) { const addr = ingressAddr(s, ing); if (!addr) continue; for (const rule of OD.get(ing, "spec.rules") || []) { const h = rule.host; if (!h || !(h === OD.ZONE || h.endsWith("." + OD.ZONE))) continue; if (filters.length && !filters.some((f) => h.endsWith(f))) continue; zone.records[h] = { type: "A", alias: addr, owner: OD.get(v, "txtOwnerId") || "default" }; } }
+        else {
+          const owner = OD.get(v, "txtOwnerId") || "default", want = {};
+          for (const ing of objs(s, "Ingress")) { const addr = ingressAddr(s, ing); if (!addr) continue; for (const rule of OD.get(ing, "spec.rules") || []) { const h = rule.host; if (!h) continue; if (filters.length && !filters.some((f2) => h === f2 || h.endsWith("." + f2))) continue; const z = OD.zoneFor(s, h); if (!z || (filters.length === 0 && z !== zone)) continue; want[h] = { z, addr, ing: `${ing.metadata.namespace}/${ing.metadata.name}` }; } }
+          for (const [h, w] of Object.entries(want)) { w.z.records[`${h}|A`] = { name: h, type: "A", alias: { name: w.addr, zone_id: "ZD4D7Y8KGAS4G", evaluate: true }, owner: "external-dns:" + owner }; w.z.records[`${h}|TXT`] = { name: h, type: "TXT", ttl: 300, values: [`"heritage=external-dns,external-dns/owner=${owner},external-dns/resource=ingress/${w.ing}"`], owner: "external-dns:" + owner }; }
+          // policy: sync → also deletes records it owns that no Ingress wants any more
+          if ((v.policy || "upsert-only") === "sync") for (const z of Object.values(s.aws.route53)) for (const [k, r] of Object.entries(z.records)) if (r.owner === "external-dns:" + owner && !want[r.name]) delete z.records[k];
+        }
       }
     }
   }
@@ -524,10 +539,12 @@
 
   // HTTPS to our public hostname, through Route 53 → load balancer → ingress-nginx → Service → pod
   OD.resolvers.push((s, url) => {
-    if (!url.hostname.endsWith(OD.ZONE)) return null;
-    const rec = s.aws.route53[OD.ZONE].records[url.hostname];
-    if (!rec || !(s.aws.elbs || []).some((l) => l.dns === rec.alias && !l.deleting)) return { error: 6, msg: `curl: (6) Could not resolve host: ${url.hostname}` };
-    const ings = objs(s, "Ingress").filter((i) => (OD.get(i, "spec.rules") || []).some((r) => r.host === url.hostname) && ingressAddr(s, i) === rec.alias);
+    if (!OD.zoneFor(s, url.hostname)) return null;
+    const rec = OD.resolveDNS(s, url.hostname);
+    const target = rec && rec.alias ? String(rec.alias.name).replace(/\.$/, "") : null;
+    if (!target || !(s.aws.elbs || []).some((l) => l.dns === target)) return null;
+    if ((s.aws.elbs || []).some((l) => l.dns === target && l.deleting)) return { error: 6, msg: `curl: (6) Could not resolve host: ${url.hostname}` };
+    const ings = objs(s, "Ingress").filter((i) => (OD.get(i, "spec.rules") || []).some((r) => r.host === url.hostname) && ingressAddr(s, i) === target);
     const ing = ings[0];
     const https = url.protocol === "https:";
     if (!ing) return { status: 404, type: "text/html", body: "<html><head><title>404 Not Found</title></head><body><center><h1>404 Not Found</h1></center><hr><center>nginx</center></body></html>", server: "nginx" };
@@ -544,10 +561,11 @@
     if (!svc) return { status: 503, type: "text/html", body: "<html><head><title>503 Service Temporarily Unavailable</title></head><body><center><h1>503 Service Temporarily Unavailable</h1></center><hr><center>nginx</center></body></html>", server: "nginx", why: `the Ingress points at a Service "${be.name}" that doesn't exist` };
     const portOk = (svc.spec.ports || []).some((p) => (be.port && (p.port === be.port.number || p.name === be.port.name)));
     const ep = endpoints(s, svc);
+    const bad502 = { status: 502, type: "text/html", body: "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>", server: "nginx" };
+    if (portOk && ep.ready.length && !ep.listening.length) { const p0 = ep.ready[0]; return { ...bad502, why: `nginx sends traffic to the pod on port ${ep.tpOf(p0)}, but memos is listening on ${p0.boot.port}${p0.boot.portRaw !== undefined && !/^\d+$/.test(String(p0.boot.portRaw).trim()) ? ` (MEMOS_PORT="${p0.boot.portRaw}" isn't a number)` : ""}: connection refused` }; }
     if (!portOk || !ep.ready.length) return { status: 503, type: "text/html", body: "<html><head><title>503 Service Temporarily Unavailable</title></head><body><center><h1>503 Service Temporarily Unavailable</h1></center><hr><center>nginx</center></body></html>", server: "nginx", why: !portOk ? "the Ingress uses a port the Service doesn't have" : "the Service has no ready pods behind it (kubectl get endpoints)" };
-    const p = ep.ready[0];
-    if (p.boot.err500 && url.pathname === "/") return { status: 500, type: "text/html", body: "Internal Server Error", server: "nginx", err: true };
-    return { ...OD.appResponse(s, { store: p.store, version: p.boot.version, css: p.boot.css, public: p.boot.public, where: "eks", pod: p.name }, url), server: "nginx" };
+    const p = ep.listening[0];
+    return { ...OD.memosResponse(s, { where: "eks", pod: p.name, frontend: p.boot ? p.boot.frontend : true }, url), server: "nginx" };
   });
   // kubectl port-forward → localhost
   OD.resolvers.push((s, url) => {
@@ -557,9 +575,9 @@
     if (pf.argo) return { status: 200, type: "text/html", body: "ArgoCD UI", argoUi: true };
     const svc = getObj(s, "Service", pf.ns, pf.svc); if (!svc) return { error: 52, msg: "curl: (52) Empty reply from server" };
     const ep = endpoints(s, svc); if (!ep.ready.length) return { error: 52, msg: `curl: (52) Empty reply from server\n(error: unable to forward port because pod is not running)` };
-    const p = ep.ready[0];
-    if (p.boot.err500 && url.pathname === "/") return { status: 500, type: "text/html", body: "Internal Server Error" };
-    return OD.appResponse(s, { store: p.store, version: p.boot.version, css: p.boot.css, public: p.boot.public, where: "port-forward", pod: p.name }, url);
+    if (!ep.listening.length) return { error: 52, msg: `curl: (52) Empty reply from server\n(E1201 portforward.go:424] an error occurred forwarding ${pf.local} -> ${ep.tpOf(ep.ready[0])}: connect: connection refused)` };
+    const p = ep.listening[0];
+    return OD.memosResponse(s, { where: "port-forward", pod: p.name, frontend: p.boot ? p.boot.frontend : true }, url);
   });
 
   // ------------------------------------------------------------------ kubectl
@@ -594,7 +612,7 @@
       if (!what) return fail(`You must specify the type of resource to ${sub}. Use "kubectl api-resources" for a complete list of supported resources.`);
       if (what.includes("/")) [what, name] = what.split("/");
       if (what === "all") { if (sub === "describe") return fail("error: describe all isn't supported"); return ok(["pod", "svc", "deploy"].map((k) => getTable(s, kindOf(k), allNs ? null : ns, null, allNs, out, true)).filter(Boolean).join("\n\n") || `No resources found in ${ns} namespace.`); }
-      if (what === "endpoints" || what === "ep") { const svcs = objs(s, "Service", allNs ? null : ns).filter((x) => !name || x.metadata.name === name); if (name && !svcs.length) return fail(`Error from server (NotFound): endpoints "${name}" not found`); return ok(OD.table([["NAME", "ENDPOINTS", "AGE"], ...svcs.map((x) => { const e2 = endpoints(s, x); return [x.metadata.name, e2.ready.length ? e2.ready.map((p) => `${p.ip}:${p.boot ? p.boot.port : 80}`).join(",") : "<none>", age(s, x)]; })])); }
+      if (what === "endpoints" || what === "ep") { const svcs = objs(s, "Service", allNs ? null : ns).filter((x) => !name || x.metadata.name === name); if (name && !svcs.length) return fail(`Error from server (NotFound): endpoints "${name}" not found`); return ok(OD.table([["NAME", "ENDPOINTS", "AGE"], ...svcs.map((x) => { const e2 = endpoints(s, x); return [x.metadata.name, e2.ready.length ? e2.ready.map((p) => `${p.ip}:${e2.tpOf(p)}`).join(",") : "<none>", age(s, x)]; })])); }
       const kind = kindOf(what);
       if (!kind) return fail(`error: the server doesn't have a resource type "${what}"`);
       if (KINDS[kind].crd && !crdReady(s, KINDS[kind].crd)) return fail(`error: the server doesn't have a resource type "${what}"`);
@@ -671,7 +689,7 @@
       K(s).forwards.push({ local: Number(lp), svc: svc.metadata.name, ns, argo: !!svc._argo });
       return ok(`Forwarding from 127.0.0.1:${lp} -> ${rp || lp}\nForwarding from [::1]:${lp} -> ${rp || lp}\n\n(Simulator: this keeps running in the background. Open http://localhost:${lp} in the 🌐 Preview tab.)`);
     }
-    if (sub === "exec") { const p = findPod(s, ns, pos[1]); if (!p) return fail(`Error from server (NotFound): pods "${pos[1]}" not found`); const cmd = ctx.words.slice(ctx.words.indexOf("--") + 1); if (!p.boot || !p.boot.ok) return fail(`error: unable to upgrade connection: container not found ("${p.deploy}")`); if (cmd[0] === "whoami") return ok(p.boot.user); if (cmd[0] === "id") return ok(`uid=${p.boot.uid} gid=${p.boot.uid} groups=${p.boot.uid}`); if (cmd[0] === "env") return ok(`HOSTNAME=${p.name}\nDATABASE_PATH=${p.boot.dbPath}`); return fail("(simulator) kubectl exec POD -n NS -- whoami | id | env"); }
+    if (sub === "exec") { const p = findPod(s, ns, pos[1]); if (!p) return fail(`Error from server (NotFound): pods "${pos[1]}" not found`); const cmd = ctx.words.slice(ctx.words.indexOf("--") + 1); if (!p.boot || !p.boot.ok) return fail(`error: unable to upgrade connection: container not found ("${p.deploy}")`); if (cmd[0] === "whoami") return ok(p.boot.user); if (cmd[0] === "id") return ok(`uid=${p.boot.uid} gid=${p.boot.uid} groups=${p.boot.uid}`); if (cmd[0] === "env" || cmd[0] === "printenv") return ok(Object.entries({ PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOSTNAME: p.name, ...(p.env || {}) }).map(([k, v]) => `${k}=${v}`).join("\n")); return fail("(simulator) kubectl exec POD -n NS -- whoami | id | env"); }
     if (sub === "top") return ok(OD.table([["NAME", "CPU(cores)", "MEMORY(bytes)"], ...allPods(s, allNs ? null : ns).filter((p) => p.ready).map((p) => [p.name, "3m", "142Mi"])]));
     if (sub === "edit") return fail("(The simulator can't open kubectl edit. Change the file in Git and let ArgoCD sync it, or use kubectl scale / set image / apply -f.)");
     if (sub === "api-resources") return ok(OD.table([["NAME", "SHORTNAMES", "APIVERSION", "NAMESPACED", "KIND"], ...Object.entries(KINDS).filter(([, v]) => !v.crd || crdReady(s, v.crd)).map(([k, v]) => [lc(k) + "s", v.short[0], v.api[0], String(!v.cluster), k])]));
@@ -683,7 +701,7 @@
     if (o && o.kind === "Namespace") { for (const kk of Object.keys(K(s).objects)) if (kk.split("/")[1] === o.metadata.name) deleteObj(s, kk); }
     if (o && o.kind === "Application" && (OD.get(o, "metadata.finalizers") || []).includes("resources-finalizer.argocd.argoproj.io")) { const st = K(s).apps[o.metadata.name]; for (const kk of (st && st.synced) || []) if (K(s).objects[kk]) deleteObj(s, kk); }
     if (o && o.kind === "Application") delete K(s).apps[o.metadata.name];
-    if (o && o.kind === "Service") for (const l of s.aws.elbs || []) if (l.svc === `${o.metadata.namespace}/${o.metadata.name}`) l.deleting = s.tick;
+    if (o && o.kind === "Service") for (const l of s.aws.elbs || []) if (l.svc === `${o.metadata.namespace}/${o.metadata.name}`) l.deleting = OD.now(s) + 90;
   }
   OD.k8sDelete = deleteObj;
 
@@ -709,7 +727,7 @@
     if (!list.length) return "";
     const rows = {
       Deployment: () => [H(["NAME", "READY", "UP-TO-DATE", "AVAILABLE", "AGE"]), ...list.map((d) => { const ds = depStatus(s, d); return [...N(d), pre(d.metadata.name), `${Math.min(ds.ready, ds.want)}/${ds.want}`, ds.updated, Math.min(ds.ready, ds.want), age(s, d)]; })],
-      Service: () => [H(["NAME", "TYPE", "CLUSTER-IP", "EXTERNAL-IP", "PORT(S)", "AGE"]), ...list.map((x) => { const lb = OD.get(x, "spec.type") === "LoadBalancer" ? lbFor(s, x) : null; return [...N(x), pre(x.metadata.name), OD.get(x, "spec.type") || "ClusterIP", `172.20.${parseInt(OD.hash(x.metadata.name), 16) % 255}.${parseInt(OD.hash(x.metadata.name + "x"), 16) % 255}`, OD.get(x, "spec.type") === "LoadBalancer" ? (lb ? lb.dns : "<pending>") : "<none>", (x.spec.ports || []).map((p) => `${p.port}${OD.get(x, "spec.type") === "LoadBalancer" ? ":3" + String(p.port).padStart(4, "1") : ""}/TCP`).join(","), age(s, x)]; })],
+      Service: () => [H(["NAME", "TYPE", "CLUSTER-IP", "EXTERNAL-IP", "PORT(S)", "AGE"]), ...list.map((x) => { const lb = OD.get(x, "spec.type") === "LoadBalancer" ? lbFor(s, x) : null; return [...N(x), pre(x.metadata.name), OD.get(x, "spec.type") || "ClusterIP", OD.clusterIP(x), OD.get(x, "spec.type") === "LoadBalancer" ? (lb ? lb.dns : "<pending>") : "<none>", (x.spec.ports || []).map((p) => `${p.port}${OD.get(x, "spec.type") === "LoadBalancer" ? ":3" + String(p.port).padStart(4, "1") : ""}/TCP`).join(","), age(s, x)]; })],
       Ingress: () => [H(["NAME", "CLASS", "HOSTS", "ADDRESS", "PORTS", "AGE"]), ...list.map((x) => [...N(x), x.metadata.name, OD.get(x, "spec.ingressClassName") || "<none>", (OD.get(x, "spec.rules") || []).map((r) => r.host || "*").join(","), ingressAddr(s, x) || "", (OD.get(x, "spec.tls") || []).length ? "80, 443" : "80", age(s, x)])],
       PersistentVolumeClaim: () => [H(["NAME", "STATUS", "VOLUME", "CAPACITY", "ACCESS MODES", "STORAGECLASS", "AGE"]), ...list.map((x) => { const st = pvcStatus(s, x); return [...N(x), x.metadata.name, st.phase, st.vol ? st.vol.pv : "", st.vol ? st.vol.size : "", st.phase === "Bound" ? (OD.get(x, "spec.accessModes") || []).map((m) => ({ ReadWriteOnce: "RWO", ReadWriteMany: "RWX", ReadOnlyMany: "ROX", ReadWriteOncePod: "RWOP" }[m] || m)).join(",") : "", OD.get(x, "spec.storageClassName") || st.sc || "<unset>", age(s, x)]; })],
       StorageClass: () => [["NAME", "PROVISIONER", "RECLAIMPOLICY", "VOLUMEBINDINGMODE", "AGE"], ...list.map((x) => [`${x.metadata.name}${(OD.get(x, "metadata.annotations") || {})["storageclass.kubernetes.io/is-default-class"] === "true" ? " (default)" : ""}`, x.provisioner, x.reclaimPolicy || "Delete", x.volumeBindingMode || "Immediate", age(s, x)])],

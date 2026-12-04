@@ -1,25 +1,43 @@
 # Launch Desk
 
-**A whole-project DevOps simulator.** Ops Desk gives you on-call tickets. Launch Desk gives you a *project*: take one real app, [Tchatchouang-David/TODO](https://github.com/Tchatchouang-David/TODO) (Next.js + SQLite), from "works on my machine" all the way to production on AWS EKS, then tear it down safely.
+**A whole-project DevOps simulator with two portals.** Pick a portal and rebuild a real project, one ticket at a time, from "works on my machine" to production on AWS and back down again:
 
-You join *Listly*, a fictional startup, as their DevOps engineer. Coworkers send you tickets. You work in a **VS Code-style editor** (file explorer, tabs, syntax highlighting, a 🌐 browser preview) and a **terminal**. A grader checks the *state of the world*, not what you typed: is the image under 300 MB? Is the pod Ready? Is the site on trusted HTTPS? Did CI really run on your PR?
+- **🟧 ECS portal**, based on [EnamulRahman/memos-aws-infra](https://github.com/EnamulRahman/memos-aws-infra): Memos on ECS Fargate behind an ALB with HTTPS, Terraform modules, GitHub OIDC, build → deploy → rollback → destroy workflows.
+- **☸️ EKS portal**, based on [EnamulRahman/EKS-memos-deployment](https://github.com/EnamulRahman/EKS-memos-deployment): a three-AZ VPC, EKS with managed nodes, IRSA, NGINX Ingress + cert-manager + ExternalDNS + ArgoCD via `helm_release`, GitOps manifests, a Makefile, pre-commit and CI.
 
-Everything runs in your browser. There are no real servers, no AWS account, no bill and no build step.
+When you finish the last ticket, your repo on the simulated GitHub has **the same files, with the same content, as the real one**. The last ticket lists any file that still differs.
 
-## The project, sprint by sprint
+You're the DevOps engineer in a small team. Coworkers send you tickets. You work in a **VS Code-style editor** (file explorer, tabs, syntax highlighting, a 🌐 browser preview of Memos) and a **terminal**. A grader checks the *state of the world*, not what you typed: is the image under 100 MB and non-root? Does `https://…/healthz` answer? Did the deploy workflow really run after a good build?
+
+Everything runs in your browser. There are no real servers, no AWS account, no bill and no build step. Each portal saves its progress separately, and you can switch portals from the ☰ menu.
+
+## The projects, sprint by sprint
+
+**ECS portal (12 tickets)**
 
 | Sprint | Rank | Tickets |
 |---|---|---|
-| Day 1 · Onboarding | DevOps Trainee | Run the app locally: `npm ci`, build, start, look at it |
-| 1 · Containers | Junior DevOps Engineer | Dockerfile + .dockerignore · volumes so data survives · **multi-stage**, non-root, < 300 MB |
-| 2 · Infrastructure as Code | DevOps Engineer | Terraform remote state (S3 + `use_lockfile`) · VPC module · EKS v21 + ECR · NGINX Ingress + ArgoCD via `helm_release` · cert-manager + ExternalDNS with IRSA |
-| 3 · CI/CD | Platform Engineer | GitHub Actions: lint/build/Docker/Trivy on every PR · push to ECR with **GitHub OIDC** (no keys) · Terraform fmt/validate in CI |
-| 4 · GitOps on EKS | Senior DevOps Engineer | Helm chart · ArgoCD Application · *incident:* pod stuck Pending (EBS CSI + gp3) · Ingress + Let's Encrypt · the full CI → CD loop |
-| 5 · Production | DevOps Lead | *incident:* `runAsNonRoot` hardening breaks prod · teardown in the right order, nothing left billing |
+| Day 1 · Onboarding | DevOps Trainee | Run `neosmemo/memos:stable` on your laptop |
+| 1 · Containers | Junior DevOps Engineer | Single-stage build from source (2.79 GB) · **multi-stage** + `.dockerignore`, non-root, < 100 MB |
+| 2 · Foundations | DevOps Engineer | Bootstrap state bucket + ECR · GitHub **OIDC** roles (no stored keys) + `gh secret set` · push the first amd64 image |
+| 3 · Infrastructure as Code | Platform Engineer | VPC, NAT and security groups · ACM, ALB, ECS Fargate, Route 53: go live on HTTPS with an http→https redirect |
+| 4 · CI/CD | Senior DevOps Engineer | `build.yml` · `deploy.yml` after a good build + health check · *incident drill:* roll back to the previous image |
+| 5 · Production | DevOps Lead | `destroy.yml` and the README |
 
-The stack mirrors [EKS-memos-deployment](https://github.com/EnamulRahman/EKS-memos-deployment): Terraform modules for VPC/EKS/IRSA, `helm_release` for NGINX Ingress, cert-manager, ExternalDNS and ArgoCD, an ArgoCD Application, GitHub Actions, and a safe teardown order.
+**EKS portal (11 tickets)**
 
-**Your work carries forward, like a real job.** When you resolve a ticket, the next one starts from *your* files, branch, laptop and (simulated) cloud. Teammates' changes arrive on GitHub the way real ones do, and you `git pull` them. If you jump ahead (tick **Unlock every ticket**) or get stuck, a ticket can start from the team's reference version of everything before it instead; the banner above "Done when" lets you switch.
+| Sprint | Rank | Tickets |
+|---|---|---|
+| Day 1 · Onboarding | DevOps Trainee | A versioned S3 bucket for Terraform state |
+| 1 · Network + cluster | Junior DevOps Engineer | Three-AZ VPC module · EKS cluster, `update-kubeconfig` |
+| 2 · Add-ons | DevOps Engineer | IRSA for cert-manager/ExternalDNS · NGINX Ingress, cert-manager, ExternalDNS and ArgoCD with `helm_release` |
+| 3 · GitOps + incidents | Platform Engineer | ClusterIssuer + Memos + ArgoCD Application · *incident:* certificate never Ready (NXDOMAIN cached by the SOA) · *incident:* 502 because Kubernetes injected `MEMOS_PORT` |
+| 4 · Automation | Senior DevOps Engineer | Makefile + cost check · pre-commit + CI |
+| 5 · Teardown | DevOps Lead | Delete in the safe order, prove nothing's left, write the README |
+
+**🐙 The GitHub tab** (open it from the editor's tab bar) is a small GitHub: browse the repo's code, commits and pull requests, set **Actions secrets**, press **Run workflow** on any `workflow_dispatch` workflow, and watch runs → jobs → steps with logs you can expand, as on github.com.
+
+**Your work carries forward, like a real job.** When you resolve a ticket, the next one starts from *your* files, git history, laptop and (simulated) cloud. If you jump ahead (tick **Unlock every ticket**) or get stuck, a ticket can start from the team's reference version of everything before it instead. The banner above "Done when" lets you switch.
 
 ## Built for learning (and for ADHD brains)
 
@@ -33,7 +51,7 @@ Every ticket has, in the 🧭 Guide on the right:
 
 **💬 Ask Maya**, your supervisor, is a chat panel (top bar). She coaches with questions instead of answers:
 
-- **Built-in coach** (free, offline): reads your last command's output and explains ~40 common errors in plain words, explains terms ("what's a PVC?"), gives the next nudge for whichever "Done when" check is still open ("I'm stuck"), and hands out hints on request.
+- **Built-in coach** (free, offline): reads your last command's output and explains common errors in plain words (exec format error, NXDOMAIN, 502, CannotPullContainerError…), explains terms ("what's IRSA?"), gives the next nudge for whichever "Done when" check is still open ("I'm stuck"), and hands out hints on request.
 - **AI mode** (optional): paste your own Anthropic API key in ⚙️ and Maya becomes a real conversation powered by Claude. She sees the ticket, your checks, your last command and output, and the open file, and is instructed not to write your solution for you. The key stays in that browser (it isn't synced) and is sent only to `api.anthropic.com`; usage is billed to your account.
 
 The left panel shows a live **✅ Done when** checklist that ticks itself as you work. After you resolve a ticket you get a senior's debrief, a **🎤 one-line interview story** (collected under *Stories*) and a **🧑‍🤝‍🧑 team habit** (standups, PR descriptions, incident notes), useful prep for a team-based production simulation.
@@ -50,15 +68,13 @@ Loading always **merges**: resolved tickets are never lost, and for each ticket 
 
 ## What's simulated
 
-- **Shell:** files, pipes, `&&`/`||`, redirects, `$(…)`, `grep`, `sed -i`, `yq -i`, `curl`, `code FILE` (opens the editor), `open URL` (opens the preview).
-- **npm + the app:** `npm ci`, `npm run build` (knows about `output: "standalone"`), `npm start` on port 3000.
-- **Docker:** a Dockerfile analyser that really "builds" an image filesystem: multi-stage, `COPY --from`, `--chown`, users, `.dockerignore`, the layer cache, image size and architecture. The app's runtime behaviour follows from it: missing `.next/static` → unstyled page; macOS `node_modules` copied in → `invalid ELF header`; a root-owned data folder → `SQLITE_CANTOPEN`. Plus volumes, `push`/`pull` to ECR and `trivy`.
-- **Terraform:** a real HCL parser and evaluator (references, `jsonencode`, `file()`, policy documents, modules), `init/plan/apply/destroy/fmt/validate/output/state`, an S3 backend with locking, and a simulated AWS behind it (S3, ECR, IAM + OIDC, VPC, EKS, Route 53). The terraform-aws-modules VPC, EKS (v21, with its renamed inputs) and IRSA modules are modelled.
-- **Kubernetes on EKS:** Deployments → pods (ImagePullBackOff, CrashLoopBackOff, OOMKilled, CreateContainerConfigError, probes, Multi-Attach), PVCs and StorageClasses with the EBS CSI driver and IRSA, Services, Ingress via NGINX + an NLB, cert-manager certificates, ExternalDNS records, and `kubectl get/describe/logs/apply/delete/rollout/scale/port-forward/exec`.
-- **Helm:** a Go-template engine (`include`, `toYaml | nindent`, `if/range/with`, helpers), `helm create/lint/template/install/list`.
-- **ArgoCD:** Applications that read *GitHub* (not your laptop), render Helm charts, automated sync, prune, self-heal and health; `argocd login/app get/sync/history`.
-- **Git + GitHub:** branches, commits, push, pull, a protected `main`, push protection for secrets, `gh pr create/checks/merge`, `gh run list/view --log-failed`, secrets.
-- **GitHub Actions:** workflows run on push/PR from the pushed commit in a fresh runner: `actions/checkout`, `setup-node`, `docker/build-push-action`, `aws-actions/configure-aws-credentials` (OIDC trust policies are actually evaluated), `amazon-ecr-login`, `trivy-action`, `setup-terraform` and more, with `needs`, `if`, `permissions`, outputs, and loop detection for bots that push.
+- **Shell:** files, pipes, `&&`/`||`, redirects, `$(…)`, bash `if`/`[[ ]]`, `grep`, `sed -i`, `curl`, `sleep`, `make`, `pre-commit`, `code FILE` (opens the editor), `open URL` (opens the preview).
+- **Memos + Docker:** a Dockerfile analyser that really "builds" an image: Go and pnpm stages, `COPY --from`, users, `.dockerignore`, the layer cache, image size and CPU architecture (an arm64 image on Fargate → `exec format error`). Plus `run`, `ps`, `logs`, `push`/`pull` to ECR, `buildx --platform`.
+- **Terraform:** a real HCL parser and evaluator (references, `count`, `for_each`, `for`, splats, `jsonencode`, `file()`, local and registry modules), `init/plan/apply/destroy/fmt/validate/output/state`, S3 backends with locking, and a simulated AWS behind it: S3, ECR, IAM + OIDC, VPC/NAT/security groups, ACM, ALB, ECS Fargate, Route 53, CloudWatch, EKS. Plus the `aws` CLI.
+- **Kubernetes on EKS:** Deployments → pods, Services (including the service-link env vars), Ingress via NGINX + an NLB, cert-manager certificates and ACME DNS checks, ExternalDNS records, IRSA, and `kubectl get/describe/logs/apply/delete/rollout`.
+- **Helm + ArgoCD:** `helm_release` from Terraform; ArgoCD Applications that read *GitHub* (not your laptop), with automated sync, prune and self-heal.
+- **Git + GitHub:** branches, commits, push, pull, `gh secret set`, `gh workflow run`, `gh run list/view`, and the 🐙 GitHub tab.
+- **GitHub Actions:** workflows run from the pushed commit in a fresh runner: `push` with `paths`, `workflow_run`, `workflow_dispatch` with inputs, `needs`, `if`, outputs, OIDC role assumption (trust policies are actually evaluated), ECR login, Terraform and ECS deploy steps.
 
 Type `help` in the terminal, or open the 📒 Binder, for a cheat sheet.
 
@@ -85,14 +101,16 @@ When you change any CSS or JS, bump the `?v=` number on the links in `index.html
 ## Tests
 
 ```bash
-node test/engine.test.js      # every ticket starts unsolved and its reference solution passes the grader (-v to see output)
+node test/engine.test.js      # both portals: every ticket starts unsolved, its reference solution passes, and the final repo equals the real one (-v for output)
 node test/wrong.test.js       # tempting-but-wrong fixes are rejected
-node test/ui.test.js          # plays all 19 tickets through the real UI (Playwright; serve the folder on :8765 first)
-node test/sync.test.js        # two browsers sync progress and work both ways (serve on :8765 first)
+LD_URL=file://$PWD/index.html node test/ui.test.js     # plays all 23 tickets + the GitHub tab through the real UI (Playwright)
+LD_URL=file://$PWD/index.html node test/sync.test.js   # two browsers sync both ways; each portal keeps its own progress
 node test/coach.test.js       # the built-in coach explains and nudges without leaking solutions
 node test/flex.test.js        # reasonable variations (other ports, names, file names) are accepted
 node test/carry.test.js       # the whole project as one continuous world (each ticket starts from your previous one)
 ```
+
+The Playwright tests can also use a served folder: run `python3 -m http.server 8765` and leave `LD_URL` unset.
 
 ## Project layout
 
@@ -100,25 +118,28 @@ node test/carry.test.js       # the whole project as one continuous world (each 
 index.html          page shell
 css/style.css       styles
 js/core.js          helpers, tokenizer, JSON virtual filesystem, command runner, HTTP routing
-js/app-files.js     the TODO app's source, as it appears in your editor
 js/shell.js         shell commands, npm, the app on your laptop, curl
 js/docker.js        Dockerfile analyser, images, containers, volumes, registry, Trivy
-js/terraform.js     HCL parser/evaluator, plan/apply/destroy, fmt, simulated AWS, aws CLI
+js/terraform.js     HCL parser/evaluator, plan/apply/destroy, fmt
+js/aws.js           simulated AWS (VPC, ALB, ECS, ACM, Route 53, …) and the aws CLI
 js/helm.js          Go-template engine and chart rendering
 js/k8s.js           Kubernetes objects and controllers, kubectl, helm, argocd, ingress/DNS/TLS
 js/git.js           git and the gh CLI, pull requests, branch protection
 js/ci.js            GitHub Actions runner
-js/ref.js           reference answers (Dockerfile, Terraform, workflows, Helm chart, ArgoCD app)
-js/tickets.js       the Listly story: tickets, briefings, hints, nudges, graders, debriefs, interview lines
+js/ref-ecs.js       every file of memos-aws-infra (the ECS portal's answers + the Memos source)
+js/ref-eks.js       every file of EKS-memos-deployment (the EKS portal's answers)
+js/tickets.js       ticket framework shared by both portals (grader helpers, world building, carry-over)
+js/tickets-ecs.js   ECS portal tickets: briefings, hints, nudges, graders, debriefs, interview lines
+js/tickets-eks.js   EKS portal tickets
 js/coach.js         Ask Maya: built-in coach (errors, words, nudges) and optional AI mode
-js/game.js          UI: landing, desk, VS Code mock, preview, terminal, grading, saving, sync
+js/game.js          UI: portal picker, desk, VS Code mock, Memos preview, GitHub tab, terminal, grading, saving, sync
 vendor/             js-yaml and qrcode-generator (MIT)
 ```
 
 ## Adding a ticket
 
-Add an object to `OD.TICKETS` in `js/tickets.js` with a `brief` (eli12, what, why, words, steps, traps), three `hints`, a `solution` (commands and `{ f, c }` file writes), `checks(state)` returning `{ label, ok }`, a `debrief`, an `interview` line and a `team` habit. Use `pre(state)` to plant a problem. Then run `node test/engine.test.js`.
+Add an object to the `tickets` list in `js/tickets-ecs.js` or `js/tickets-eks.js` with a `brief` (eli12, what, why, words, steps, traps), three `hints`, a `solution` (commands, `{ f, c }` repo-file writes and `{ h, c }` home-folder writes), `checks(state)` returning `{ label, ok }`, a `debrief`, an `interview` line and a `team` habit. Use `pre(state)` to plant a problem. Then run `node test/engine.test.js` (it also checks the final repo still equals the real one).
 
 ---
 
-Listly, its people, its AWS account and its domain are fictional. Launch Desk is an independent learning project in the style of [Ops Desk](https://github.com/EnamulRahman/ops-desk).
+The team, its people and its AWS account are fictional; the two projects are EnamulRahman's. Launch Desk is an independent learning project in the style of [Ops Desk](https://github.com/EnamulRahman/ops-desk).

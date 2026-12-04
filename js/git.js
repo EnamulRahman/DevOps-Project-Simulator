@@ -207,7 +207,7 @@
       const runs = OD.ciTrigger ? OD.ciTrigger(s, "push", br, g.head[br]) : [];
       const pr = g.prs.find((p) => p.branch === br && p.state === "open");
       if (pr) runs.push(...OD.ciTrigger(s, "pull_request", br, g.head[br], { pr }));
-      out.push(...runs.map(OD.ciSummary));
+      out.push(...OD.ciExpand(s, runs).map(OD.ciSummary));
       return ok(out.join("\n"));
     }
     if (sub === "merge" || sub === "rebase") return fail(`(The simulator doesn't do local ${sub}s. Merge through a pull request: gh pr merge)`);
@@ -263,12 +263,12 @@
   const prById = (s, n) => G(s).prs.find((p) => String(p.number) === String(n)) || (!n ? G(s).prs.find((p) => p.branch === G(s).branch && p.state === "open") : null);
   OD.prChecks = (s, pr) => { const runs = s.gh.runs.filter((r) => r.sha === pr.sha && r.event === "pull_request"); const latest = {}; for (const r of runs) latest[r.name] = r; return Object.values(latest); };
   C.gh = (s, a) => {
-    const { flags, pos } = OD.parseArgs(a, ["t", "title", "b", "body", "B", "base", "L", "limit", "body-file", "repo", "R", "j", "job", "w", "workflow"]);
+    const { flags, pos } = OD.parseArgs(a, ["t", "title", "b", "body", "B", "base", "L", "limit", "body-file", "repo", "R", "j", "job", "w", "workflow", "f", "F", "field", "raw-field", "ref", "r"]);
     const [area, act, arg] = pos;
     const g = G(s);
     if (!area || area === "help") return ok("Work seamlessly with GitHub from the command line.\n\n  gh pr create     open a pull request for the current branch\n  gh pr checks     see CI results for your PR\n  gh pr merge      merge it (--squash --delete-branch)\n  gh pr list|view\n  gh run list      recent CI runs\n  gh run view ID   one run (--log-failed for the error)\n  gh secret list|set");
-    if (area === "auth") return ok("github.com\n  ✓ Logged in to github.com account dev-listly (keyring)\n  - Active account: true\n  - Token scopes: 'gist', 'read:org', 'repo', 'workflow'");
-    if (area === "repo") return ok(`${OD.ORG}/${OD.REPO}\nA simple todo app built with Next.js and SQLite\n\nhttps://github.com/${OD.ORG}/${OD.REPO}`);
+    if (area === "auth") return ok("github.com\n  ✓ Logged in to github.com account EnamulRahman (keyring)\n  - Active account: true\n  - Token scopes: 'gist', 'read:org', 'repo', 'workflow'");
+    if (area === "repo") return ok(`${OD.ORG}/${OD.REPO}\n${OD.TRACK === "eks" ? "Memos deployed on AWS EKS with Terraform, Helm, ArgoCD, HTTPS and automatic DNS" : "Memos on AWS ECS Fargate, provisioned with Terraform and deployed via GitHub Actions"}\n\nhttps://github.com/${OD.ORG}/${OD.REPO}`);
     if (area === "pr") {
       if (act === "create") {
         const br = g.branch;
@@ -304,7 +304,7 @@
         if (flags["delete-branch"] || flags.d) { delete g.remote[pr.branch]; }
         OD.note(s, "pr-merged");
         const runs = OD.ciTrigger(s, "push", "main", id);
-        return ok(`✓ Squashed and merged pull request ${OD.ORG}/${OD.REPO}#${pr.number} (${pr.title})${flags["delete-branch"] || flags.d ? `\n✓ Deleted remote branch ${pr.branch}` : ""}\n${runs.map(OD.ciSummary).join("\n")}\n\n💡 Your laptop's main is now behind GitHub: git switch main && git pull`);
+        return ok(`✓ Squashed and merged pull request ${OD.ORG}/${OD.REPO}#${pr.number} (${pr.title})${flags["delete-branch"] || flags.d ? `\n✓ Deleted remote branch ${pr.branch}` : ""}\n${OD.ciExpand(s, runs).map(OD.ciSummary).join("\n")}\n\n💡 Your laptop's main is now behind GitHub: git switch main && git pull`);
       }
       if (act === "close") { pr.state = "closed"; return ok(`✓ Closed pull request #${pr.number}`); }
       return fail("(simulator) gh pr create|list|view|checks|merge|close");
@@ -323,11 +323,20 @@
         }
         return ok(`${run.conclusion === "success" ? "\x1bg✓\x1b0" : "\x1br✗\x1b0"} ${run.branch} ${run.name} · ${run.id}\nTriggered via ${run.event} by ${run.actor || "dev"}\n\nJOBS\n${run.jobs.map((j) => `${j.conclusion === "success" ? "\x1bg✓\x1b0" : j.conclusion === "skipped" ? "-" : "\x1br✗\x1b0"} ${j.name} in ${j.secs || 41}s\n${j.steps.map((st) => `  ${st.conclusion === "success" ? "\x1bg✓\x1b0" : st.conclusion === "skipped" ? "-" : "\x1br✗\x1b0"} ${st.name}`).join("\n")}`).join("\n")}\n${run.annotations && run.annotations.length ? `\nANNOTATIONS\n${run.annotations.join("\n")}\n` : ""}\nTo see the full logs: gh run view ${run.id} --log${run.conclusion !== "success" ? `\nOr just the failures: gh run view ${run.id} --log-failed` : ""}`);
       }
-      if (act === "rerun") { const again = OD.ciTrigger(s, run.event, run.branch, run.sha, { pr: run.pr ? g.prs.find((p) => p.number === run.pr) : null, only: run.file }); return ok(again.map(OD.ciSummary).join("\n")); }
+      if (act === "rerun") { const again = OD.ciTrigger(s, run.event, run.branch, run.sha, { pr: run.pr ? g.prs.find((p) => p.number === run.pr) : null, only: run.file }); return ok(OD.ciExpand(s, again).map(OD.ciSummary).join("\n")); }
       return fail("(simulator) gh run list | view [ID] [--log | --log-failed] | rerun ID");
     }
     if (area === "workflow") {
-      if (act === "run") { const runs = OD.ciTrigger(s, "workflow_dispatch", flags.ref || "main", g.remote[flags.ref || "main"], { only: arg }); return runs.length ? ok(`✓ Created workflow_dispatch event for ${arg} at main\n${runs.map(OD.ciSummary).join("\n")}`) : fail(`could not create workflow dispatch event: HTTP 422: Workflow does not have 'workflow_dispatch' trigger`); }
+      if (act === "run") {
+        if (!arg) return fail("workflow name or ID required\n\n💡 gh workflow run deploy.yml -f image_tag=<full commit SHA>");
+        const inputs = {};
+        for (let i = 0; i < a.length; i++) if ((a[i] === "-f" || a[i] === "-F" || a[i] === "--field" || a[i] === "--raw-field") && a[i + 1]) { const [k, ...v] = a[i + 1].split("="); inputs[k] = v.join("="); }
+        const ref = flags.ref || flags.r || "main";
+        const d = OD.ciDispatch(s, arg, ref, inputs);
+        if (d.err) return fail(d.err);
+        const all = OD.ciExpand(s, d.runs);
+        return ok(`✓ Created workflow_dispatch event for ${d.file.split("/").pop()} at ${ref}\n${all.map(OD.ciSummary).join("\n")}\n\nTo see runs for this workflow, try: gh run list --workflow=${d.file.split("/").pop()}`);
+      }
       if (act === "list") { const files = Object.keys(OD.remoteFiles(s, "main") || {}).filter((p) => p.startsWith(".github/workflows/")); return ok(files.map((f) => `${f.split("/").pop()}\tactive`).join("\n")); }
     }
     if (area === "secret") {

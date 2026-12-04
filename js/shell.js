@@ -22,7 +22,28 @@
   C.true = () => ok(); C.false = () => fail("");
   C.uname = (s, a) => ok(a.includes("-m") ? (s.arch === "arm64" ? "arm64" : "x86_64") : s.host === "runner" ? "Linux" : "Darwin");
   C.which = (s, a) => ok(a.map((x) => (OD.commands[x] ? `/usr/local/bin/${x}` : `${x} not found`)).join("\n"));
-  C.sleep = () => ok();
+  C.sleep = (s, a) => { const n = parseFloat(a[0]); if (Number.isNaN(n)) return fail("sleep: missing operand"); s.slept = (s.slept || 0) + n * (/m$/.test(a[0]) ? 60 : /h$/.test(a[0]) ? 3600 : 1); return ok(); };
+  // test / [ ] / [[ ]]: string and file tests, =~ regex
+  const testExpr = (s, w) => {
+    if (!w.length) return false;
+    if (w[0] === "!") return !testExpr(s, w.slice(1));
+    const ai = w.indexOf("&&"); if (ai > 0) return testExpr(s, w.slice(0, ai)) && testExpr(s, w.slice(ai + 1));
+    const oi = w.indexOf("||"); if (oi > 0) return testExpr(s, w.slice(0, oi)) || testExpr(s, w.slice(oi + 1));
+    if (w.length === 1) return w[0] !== "";
+    if (w.length === 2) { const [op, v] = w; const p = FS.norm(s, v); return op === "-z" ? v === "" : op === "-n" ? v !== "" : op === "-f" ? FS.isFile(s, p) : op === "-d" ? FS.isDir(s, p) : op === "-e" ? FS.exists(s, p) : op === "-s" ? (FS.read(s, p) || "") !== "" : false; }
+    const [a, op, b] = w;
+    if (op === "=" || op === "==") return a === b;
+    if (op === "!=") return a !== b;
+    if (op === "=~") { try { return new RegExp(b).test(a); } catch { return false; } }
+    const n = { "-eq": (x, y) => x === y, "-ne": (x, y) => x !== y, "-lt": (x, y) => x < y, "-le": (x, y) => x <= y, "-gt": (x, y) => x > y, "-ge": (x, y) => x >= y }[op];
+    return n ? n(Number(a), Number(b)) : false;
+  };
+  C.test = (s, a) => (testExpr(s, a) ? ok() : fail(""));
+  C["["] = (s, a) => (a[a.length - 1] !== "]" ? fail("bash: [: missing `]'", 2) : C.test(s, a.slice(0, -1)));
+  C["[["] = (s, a) => (a[a.length - 1] !== "]]" ? fail("bash: syntax error: missing `]]'", 2) : C.test(s, a.slice(0, -1)));
+  C.mktemp = (s) => { const p = `/tmp/tmp.${OD.suffix("mk" + (s.tick || 0) + Object.keys(s.files).length, 10)}`; FS.write(s, p, ""); return ok(p); };
+  C.exit = () => ok("logout\n(Your terminal stays open in the simulator.)");
+  C.set = () => ok();
 
   C.ls = (s, a) => {
     const { flags, pos } = OD.parseArgs(a);
@@ -108,7 +129,7 @@
   C.cp = copyMove(false); C.mv = copyMove(true);
   C.code = (s, a) => {
     const t = a.find((x) => !x.startsWith("-"));
-    if (!t || t === ".") return ok("(VS Code is already open on ~/todo, on the left. Click a file to edit it.)");
+    if (!t || t === ".") return ok(`(VS Code is already open on ~/${OD.REPO}, on the left. Click a file to edit it.)`);
     const p = FS.norm(s, t);
     if (FS.isDir(s, p)) return ok(`(Folder ${t} is in the Explorer.)`);
     if (!FS.isDir(s, FS.parent(p))) return fail(`code: the folder ${FS.parent(p).replace(OD.ROOT, ".")} doesn't exist yet. Make it first: mkdir -p ${OD.rel(FS.parent(p))}`);
@@ -130,6 +151,7 @@
       if (FS.isDir(s, p)) { if (!flags.r && !flags.R) { out.push(`grep: ${t}: Is a directory`); continue; } for (const f of FS.walk(s, p)) if (!f.includes("/node_modules/") && !f.endsWith("package-lock.json")) scan(f.slice(s.cwd.length + 1) || f, s.files[f], true); }
       else { const c = FS.read(s, p); if (c === null) out.push(`grep: ${t}: No such file or directory`); else scan(t, c, pos.length > 1); }
     }
+    if (flags.q) return out.length ? ok("") : fail("");
     return out.length ? ok(out.join("\n")) : fail("");
   };
 
@@ -238,7 +260,7 @@
   OD.resolvers.push((s, url) => {
     if (!["localhost", "127.0.0.1", "0.0.0.0"].includes(url.hostname)) return null;
     const port = Number(url.port || 80);
-    if (s.local.server && s.local.server.port === port) return OD.appResponse(s, { store: "local", version: OD.appVersion(OD.fs.snapshot(s)), css: true, public: true, where: "laptop" }, url);
+    if (s.local.server && s.local.server.port === port) return OD.memosResponse(s, { where: "laptop" }, url);
     return null;
   });
 
@@ -246,13 +268,16 @@
   C.curl = (s, a) => {
     const { flags, pos } = OD.parseArgs(a, ["o", "w", "X", "H", "d", "data", "output", "write-out", "request", "header", "max-time", "m"]);
     const url = pos[0]; if (!url) return fail("curl: try 'curl --help' for more information", 2);
-    const r = OD.http(s, url);
+    let r = OD.http(s, url);
+    for (let hop = 0; (flags.L || flags.location) && r.redirect && hop < 5; hop++) r = OD.http(s, r.redirect);
     if (/^https?:\/\/(localhost|127\.0\.0\.1)/.test(url) || /^localhost/.test(url)) OD.note(s, "curl-local");
-    if (r.error) return fail(flags.s && !flags.S ? "" : r.msg, r.error);
+    const fmt0 = flags.w || flags["write-out"];
+    if (r.error) return fail((flags.s && !flags.S ? "" : r.msg) + (fmt0 ? (flags.s && !flags.S ? "" : "\n") + String(fmt0).replace(/%\{http_code\}/g, "000").replace(/\\n/g, "\n") : ""), r.error);
     if (r.app) OD.note(s, "visited:" + (r.app.where || "?"));
     const fmt = flags.w || flags["write-out"];
     let body = flags.I || flags.head ? "" : r.body;
-    const head = `HTTP/${url.startsWith("https") ? "2" : "1.1"} ${r.status} ${{ 200: "OK", 404: "Not Found", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout" }[r.status] || ""}\ncontent-type: ${r.type || "text/html"}${r.app ? "\nx-powered-by: Next.js" : ""}${r.server ? `\nserver: ${r.server}` : ""}`;
+    const h2 = url.startsWith("https");
+    const head = `HTTP/${h2 ? "2" : "1.1"} ${r.status}${h2 ? "" : " "}${h2 ? "" : { 200: "OK", 301: "Moved Permanently", 302: "Found", 308: "Permanent Redirect", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout" }[r.status] || ""}${r.headers && r.headers.location ? `\nlocation: ${r.headers.location}` : ""}\ncontent-type: ${r.type || "text/html"}${r.server ? `\nserver: ${r.server}` : ""}`;
     if (flags.I || flags.head) body = head;
     else if (flags.i) body = head + "\n\n" + body;
     if (flags.o || flags.output) body = "";

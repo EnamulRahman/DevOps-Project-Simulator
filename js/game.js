@@ -4,7 +4,10 @@
   const OD = window.OD, FS = OD.fs, esc = OD.esc;
   const $ = (sel, el = document) => el.querySelector(sel);
   const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
-  const SAVE_KEY = "launchdesk.v1", WKEY = (id) => `launchdesk.w.${id}`, GIST_KEY = "launchdesk.gist";
+  const TR = OD.TRACK, TD = OD.TRACK_DEF;
+  const SAVE_KEY = `launchdesk.${TR}.v1`, WPRE = `launchdesk.${TR}.w.`, WKEY = (id) => WPRE + id, GIST_KEY = "launchdesk.gist", GFILE = `launch-desk-${TR}.txt`;
+  const HOME_URL = TR === "ecs" ? "http://localhost:8081" : `https://${OD.HOST}`;
+  const SPECIAL = (p) => p === "preview" || p === "github";
   const T = OD.TICKETS, byId = Object.fromEntries(T.map((t) => [t.id, t]));
   const ls = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } }, del: (k) => { try { localStorage.removeItem(k); } catch { /* ignore */ } }, keys: () => { try { return Object.keys(localStorage); } catch { return []; } } };
 
@@ -35,9 +38,9 @@
   const startWorld = (t, mode) => {
     const p = prevTicket(t), mine = mode !== "team" ? prevWork(t) : null;
     if (mine) {
-      return { s: OD.carryWorld(mine.s, t), lines: [`<span class="dim">📂 Continuing from <b>your</b> ${esc(p.id)} work: same files, same branch, same (simulated) cloud.</span>`], tabs: (mine.tabs || []).slice(), active: mine.active || null, url: mine.url || "http://localhost:3000", open: { ...(mine.open || {}) }, at: 0, from: "mine", fromId: p.id };
+      return { s: OD.carryWorld(mine.s, t), lines: [`<span class="dim">📂 Continuing from <b>your</b> ${esc(p.id)} work: same files, same branch, same (simulated) cloud.</span>`], tabs: (mine.tabs || []).slice(), active: mine.active || null, url: mine.url || HOME_URL, open: { ...(mine.open || {}) }, at: 0, from: "mine", fromId: p.id };
     }
-    return { s: t.setup(), lines: p ? [`<span class="dim">📦 Starting from the team's version of everything up to ${esc(p.id)}.</span>`] : [], tabs: [], active: null, url: "http://localhost:3000", open: {}, at: 0, from: p ? "team" : "fresh" };
+    return { s: t.setup(), lines: p ? [`<span class="dim">📦 Starting from the team's version of everything up to ${esc(p.id)}.</span>`] : [], tabs: [], active: null, url: HOME_URL, open: {}, at: 0, from: p ? "team" : "fresh" };
   };
   const world = (t) => {
     if (!worlds[t.id]) {
@@ -54,56 +57,70 @@
   // When the page is closing or reloading there's no time for async compression: write any
   // unsaved workspace straight away (uncompressed), so nothing you just did is lost.
   const saveNow = (id) => { const W = worlds[id]; if (!W) return; clearTimeout(saveTimers[id]); delete saveTimers[id]; const raw = JSON.stringify(W); savedRaw[id] = raw; ls.set(WKEY(id), "J" + b64u.enc(new TextEncoder().encode(raw))); };
-  window.addEventListener("pagehide", () => { const ta = document.querySelector("#ta"); if (ta && cur) { const W = worlds[cur.id]; if (W && W.active && W.active !== "preview" && OD.fs.read(W.s, W.active) !== ta.value) { OD.fs.write(W.s, W.active, ta.value); saveTimers[cur.id] = saveTimers[cur.id] || 1; } } for (const id of Object.keys(saveTimers)) saveNow(id); });
-  async function loadSaved() { for (const k of ls.keys()) if (k.startsWith("launchdesk.w.")) { try { savedRaw[k.slice(13)] = await unzip(ls.get(k)); } catch { /* ignore broken */ } } }
+  window.addEventListener("pagehide", () => { const ta = document.querySelector("#ta"); if (ta && cur) { const W = worlds[cur.id]; if (W && W.active && !SPECIAL(W.active) && OD.fs.read(W.s, W.active) !== ta.value) { OD.fs.write(W.s, W.active, ta.value); saveTimers[cur.id] = saveTimers[cur.id] || 1; } } for (const id of Object.keys(saveTimers)) saveNow(id); });
+  async function loadSaved() { for (const k of ls.keys()) if (k.startsWith(WPRE)) { try { savedRaw[k.slice(WPRE.length)] = await unzip(ls.get(k)); } catch { /* ignore broken */ } } }
 
   // ------------------------------------------------------------------ rendering helpers
-  const ansi = (txt) => esc(txt).replace(/\x1bg([\s\S]*?)\x1b0/g, '<span class="g">$1</span>').replace(/\x1br([\s\S]*?)\x1b0/g, '<span class="r">$1</span>').replace(/\x1b[gr0]/g, "");
+  const ansi = (txt) => esc(txt).replace(/\x1bg([\s\S]*?)\x1b0/g, '<span class="g">$1</span>').replace(/\x1br([\s\S]*?)\x1b0/g, '<span class="r">$1</span>').replace(/\x1by([\s\S]*?)\x1b0/g, '<span class="y">$1</span>').replace(/\x1b[a-z0]/g, "");
   const person = (k) => OD.PEOPLE[k];
   const prio = (p) => `<span class="prio prio-${p.toLowerCase()}">${p}</span>`;
   const app = $("#app");
   let pane = "task";
   const isWide = () => window.matchMedia("(min-width: 1000px)").matches;
 
-  function render() { if (!P.started) landing(); else desk(); }
+  function render() { if (!P.started || !OD.TRACK_CHOSEN) landing(); else desk(); }
 
   // ------------------------------------------------------------------ landing
   function landing() {
     document.body.className = "landing";
+    const chosen = OD.TRACK_CHOSEN;
+    const PORTALS = {
+      ecs: { icon: "🟧", name: "ECS portal", repo: "EnamulRahman/memos-aws-infra", where: "AWS ECS Fargate · eu-west-1 · https://tm.myegh.com", n: OD.TRACK_SETS.ecs ? OD.TRACK_SETS.ecs.tickets.length : 0,
+        what: ["Build Memos from source: single-stage (2.79 GB) → multi-stage (75.8 MB), non-root", "Bootstrap stack: S3 state bucket, immutable ECR, GitHub OIDC roles", "Terraform modules: VPC, security groups, ACM, ALB, ECS Fargate, Route 53", "GitHub Actions: build → deploy (workflow_run) → health check → rollback → destroy"] },
+      eks: { icon: "☸️", name: "EKS portal", repo: "EnamulRahman/EKS-memos-deployment", where: "AWS EKS · eu-west-2 · https://app.lab.myegh.com", n: OD.TRACK_SETS.eks ? OD.TRACK_SETS.eks.tickets.length : 0,
+        what: ["Terraform: VPC + EKS 1.37 from the community modules, IRSA roles", "Helm via Terraform: NGINX Ingress, cert-manager, ExternalDNS, ArgoCD", "GitOps with ArgoCD, plus your real incidents: Helm forbidden, NXDOMAIN certificate, 502 from MEMOS_PORT", "Makefile, cost check, pre-commit, CI (Terraform, Checkov, Trivy), safe teardown"] },
+    };
+    const card = (id) => { const x = PORTALS[id], on = chosen && id === TR; return `<button class="portal ${on ? "on" : ""}" data-track="${id}" aria-pressed="${on}"><span class="pi">${x.icon}</span><h3>${x.name}${on ? ' <small class="cur">· open</small>' : ""}</h3><p class="pr">${esc(x.repo)}</p><p class="dim">${esc(x.where)} · ${x.n} tickets</p><ul>${x.what.map((w) => `<li>${esc(w)}</li>`).join("")}</ul><span class="go">${on ? "You're here ✓" : chosen ? "Switch to this portal →" : "Open this portal →"}</span></button>`; };
+    const term = TR === "ecs" ? `$ docker images memos
+REPOSITORY   TAG      SIZE
+memos        multi    75.8MB
+memos        single   2.79GB
+
+$ gh workflow run build.yml
+✓ Build and Push · passed
+✓ Deploy (after Build and Push) · passed
+
+$ curl -s https://tm.myegh.com/healthz
+Service ready.` : `$ make apply
+module.eks: Creation complete after 9m21s
+Apply complete! Resources: 56 added.
+
+$ kubectl get certificate -n memos
+NAME        READY   SECRET
+memos-tls   True    memos-tls
+
+$ curl -s https://app.lab.myegh.com/healthz
+Service ready.`;
     app.innerHTML = `
-      <header class="lhead"><div class="logo"><span class="logo-mark">⬢</span> Launch Desk</div><button class="btn sm ghost" id="lsync">☁️ I have a save from another device</button></header>
+      <header class="lhead"><div class="logo"><span class="logo-mark">⬢</span> Launch Desk</div>${chosen ? `<button class="btn sm ghost" id="lsync">☁️ I have a save from another device</button>` : ""}</header>
       <main class="hero">
         <div class="hero-copy">
-          <p class="kicker">A whole-project DevOps simulator</p>
-          <h1>Ship one app.<br>All the way to production.</h1>
-          <p class="lede">You've joined <b>Listly</b> as their DevOps engineer. Your job: take their todo app (Next.js + SQLite) from <i>"works on my machine"</i> to <b>EKS</b>, using <b>Docker</b>, <b>Terraform</b>, <b>GitHub Actions</b>, <b>Helm</b> and <b>ArgoCD</b>. You work in a VS Code-style editor and a terminal. A grader checks the <i>real state</i> of the world (is the image under 300 MB? is the pod Ready? is the site on HTTPS?), not what you typed.</p>
-          <form id="start" class="start"><input id="nm" maxlength="24" placeholder="Your name (optional)" value="${esc(P.name)}" aria-label="Your name"><button class="btn primary">${Object.keys(P.done).length ? "Continue →" : "Start day one →"}</button></form>
+          <p class="kicker">A whole-project DevOps simulator · built from your own repos</p>
+          <h1>${chosen ? `Memos on ${TR === "ecs" ? "ECS Fargate" : "EKS"}.<br>Ticket by ticket.` : "Ship Memos to AWS.<br>Pick your portal."}</h1>
+          <p class="lede">${chosen ? (TR === "ecs" ? "Rebuild <b>memos-aws-infra</b> from scratch: a multi-stage Docker image, a bootstrap stack, Terraform modules for a private <b>Fargate</b> service behind an <b>ALB</b> with HTTPS, and keyless <b>GitHub Actions</b> that build, deploy, health-check, roll back and tear down." : "Rebuild <b>EKS-memos-deployment</b> from scratch: a VPC and <b>EKS</b> cluster with Terraform, IRSA, Helm add-ons, <b>ArgoCD</b> GitOps with automatic DNS and HTTPS, and the real incidents you hit along the way.") + " You work in a VS Code-style editor, a terminal and a simulated GitHub. A grader checks the <i>real state</i> of the world (is the image under 100 MB? is the certificate Ready? does /healthz answer?), not what you typed." : "Two portals, one app. Each one rebuilds one of your real GitHub projects, step by step, with the same files, names, regions and domains. When you finish a portal, your simulated repo matches the real one <b>file for file</b>."}</p>
+          ${chosen ? `<form id="start" class="start"><input id="nm" maxlength="24" placeholder="Your name (optional)" value="${esc(P.name)}" aria-label="Your name"><button class="btn primary">${Object.keys(P.done).length ? "Continue →" : "Start day one →"}</button></form>` : ""}
           <p class="fine">Runs entirely in your browser: no AWS account, no bill, nothing real touched. Every ticket explains things like you're 12, with hints and a final answer if you're stuck.</p>
         </div>
-        <div class="hero-term" aria-hidden="true"><div class="tbar"><i></i><i></i><i></i><span>dev@macbook ~/todo (main)</span></div><pre>${esc(`$ docker build -t todo:2.0 .
-[+] Building 1.2s (22/22) FINISHED
-$ docker images todo
-REPOSITORY  TAG  SIZE
-todo        2.0  279MB
-todo        dev  1.70GB
-
-$ terraform apply -auto-approve
-module.eks: Creation complete after 9m21s
-Apply complete! Resources: 21 added.
-
-$ gh pr merge --squash
-✓ Squashed and merged #42
-✓ GitHub Actions · Release passed
-$ argocd app get todo
-Sync Status:   Synced
-Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span></pre></div>
+        ${chosen ? `<div class="hero-term" aria-hidden="true"><div class="tbar"><i></i><i></i><i></i><span>dev@macbook ~/${esc(OD.REPO)} (main)</span></div><pre>${esc(term)}\n<span class="g">✓ ${esc(T[T.length - 1].id)} resolved · +${T[T.length - 1].xp} XP</span></pre></div>` : ""}
       </main>
-      <section class="ladder">${OD.RANKS.map((r, i) => `<div class="rung"><span class="rn">${i + 1}</span><small>${esc(r.sprint)}</small><h3>${esc(r.title)}</h3><p>${esc(r.blurb)}</p><small>${ofRank(i).length} ticket${ofRank(i).length > 1 ? "s" : ""}</small></div>`).join("")}</section>
-      <section class="how"><div><h3>📋 A real project</h3><p>19 tickets in 6 sprints, from coworkers. Containerise → Terraform → CI/CD → Helm + ArgoCD on EKS → harden → tear down. Each one builds on the last, like a real team's main branch.</p></div><div><h3>🧑‍💻 Real tools</h3><p>A VS Code-style editor (with a file explorer and a browser preview) plus a terminal with docker, terraform, aws, kubectl, helm, argocd, git and gh. Branches, PRs and CI included.</p></div><div><h3>🧒 Explained simply</h3><p>Every ticket: an "explain like I'm 12", the why, the words you'll meet, numbered steps, traps, 3 hints, the final answer, and an interview line to steal.</p></div></section>
-      <section class="prep"><h2>🚨 Getting ready for the Production Simulation?</h2><p>That's four weeks in a real team: sprints, standups, tickets, PRs and code reviews. Launch Desk practises the same things on your own first:</p><ul><li><b>Tickets from people</b>, with a "done when" list (that's acceptance criteria).</li><li><b>Protected main</b>: from Sprint 3 every change goes branch → PR → green CI → review → squash merge.</li><li><b>Decisions you can defend</b>: each debrief explains the trade-offs, and gives you a one-line <b>interview story</b>. Collect them all under 🎤 Stories.</li><li><b>Team habits</b>: every ticket ends with one, like how to report an incident or write a PR description.</li></ul></section>
-      <footer class="lfoot">Listly, its people and its AWS account are fictional. The app is <a href="https://github.com/Tchatchouang-David/TODO">Tchatchouang-David/TODO</a>. Launch Desk is an independent learning project in the style of Ops Desk.</footer>`;
-    $("#start").onsubmit = (e) => { e.preventDefault(); P.name = $("#nm").value.trim(); P.started = true; save(); render(); };
-    $("#lsync").onclick = () => { P.started = true; save(); render(); syncSheet(); };
+      <section class="portals" aria-label="Portals">${card("ecs")}${card("eks")}</section>
+      ${chosen ? `<section class="ladder">${OD.RANKS.map((r, i) => `<div class="rung"><span class="rn">${i + 1}</span><small>${esc(r.sprint)}</small><h3>${esc(r.title)}</h3><p>${esc(r.blurb)}</p><small>${ofRank(i).length} ticket${ofRank(i).length > 1 ? "s" : ""}</small></div>`).join("")}</section>` : ""}
+      <section class="how"><div><h3>📋 Your real project</h3><p>Tickets from teammates, in the order a real build goes. Each one starts where the last ended, and its reference answer is the matching file from your repo.</p></div><div><h3>🧑‍💻 Real tools</h3><p>VS Code-style editor, browser preview, a 🐙 GitHub tab (commits, Actions runs with step logs, Run workflow, secrets) and a terminal with docker, terraform, aws, kubectl, helm, git, gh, make, dig and more.</p></div><div><h3>🧒 Explained simply</h3><p>Every ticket: an "explain like I'm 12", the why, the words you'll meet, numbered steps, traps, 3 hints, the final answer, and an interview line to steal.</p></div></section>
+      <section class="prep"><h2>🎯 Learning it, not just copying it</h2><ul><li><b>The grader checks the world</b>, not your typing: any correct approach passes.</li><li><b>Real errors</b>: exec format error, AccessDenied from OIDC, Helm "forbidden", NXDOMAIN, 502 Bad Gateway, DependencyViolation. You meet them the way you did for real.</li><li><b>Ask Maya</b> when stuck: she points you in the right direction instead of giving the answer.</li><li><b>Interview stories</b>: every ticket gives you one line to explain what you did and why. Collect them under 🎤 Stories.</li></ul></section>
+      <footer class="lfoot">The teammates are fictional. The projects are yours: <a href="https://github.com/EnamulRahman/memos-aws-infra">memos-aws-infra</a> and <a href="https://github.com/EnamulRahman/EKS-memos-deployment">EKS-memos-deployment</a>. The app is <a href="https://github.com/usememos/memos">Memos</a> (MIT). Progress is saved separately for each portal.</footer>`;
+    $$(".portal").forEach((b) => (b.onclick = () => { const id = b.dataset.track; if (chosen && id === TR) { const f = $("#start"); if (f) f.scrollIntoView({ behavior: "smooth" }); return; } ls.set(OD.TRACK_KEY, id); location.reload(); }));
+    const f = $("#start"); if (f) f.onsubmit = (e) => { e.preventDefault(); P.name = $("#nm").value.trim(); P.started = true; save(); render(); };
+    const ly = $("#lsync"); if (ly) ly.onclick = () => { P.started = true; save(); render(); syncSheet(); };
   }
 
   // ------------------------------------------------------------------ desk
@@ -117,7 +134,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     const pct = Math.round((xp() / totalXp) * 100);
     app.innerHTML = `
       <header class="top">
-        <div class="logo"><span class="logo-mark">⬢</span> Launch Desk <small class="bl">· Listly</small></div>
+        <div class="logo"><span class="logo-mark">⬢</span> Launch Desk <small class="bl">· ${TR.toUpperCase()} portal</small></div>
         <div class="me"><span class="rank">${esc(OD.RANKS[r].title)}</span><div class="xpbar" title="${xp()} / ${totalXp} XP"><div style="width:${pct}%"></div></div><span class="xpn">${xp()} XP</span></div>
         <div class="lay" role="group" aria-label="Layout"><button class="btn sm ghost" id="tgL" title="Show or hide the task panel">◧ <span class="bl">Task</span></button><button class="btn sm ghost" id="tgR" title="Show or hide the guide panel"><span class="bl">Guide</span> ◨</button><button class="btn sm ghost" id="tgF" title="Full screen" hidden>⛶</button></div>
         <div class="acts"><button class="btn sm ask" id="ask" title="Ask your supervisor">💬 <span class="bl">Ask Maya</span></button><button class="btn sm" id="sync" title="Continue on another device">☁️ <span class="bl">Sync</span></button><button class="btn sm" id="stories" title="Your interview stories">🎤 <span class="bl">Stories</span></button><button class="btn sm" id="binder" title="Cheat sheet">📒 <span class="bl">Binder</span></button><button class="btn sm ghost" id="menu" title="Start page">⌂</button></div>
@@ -127,7 +144,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
         <aside class="task" id="taskp"></aside>
         <main class="work">
           <section class="vscode" id="vscode">
-            <div class="vs-top"><span class="vs-dots"><i></i><i></i><i></i></span><span class="vs-title">todo — Visual Studio Code</span><button class="link" id="reset" title="Rebuild this ticket's world from scratch">↺ Reset ticket</button><button class="mini maxb" id="maxCode" title="Maximise the editor (hide the terminal)">▢</button></div>
+            <div class="vs-top"><span class="vs-dots"><i></i><i></i><i></i></span><span class="vs-title">${esc(OD.REPO)} — Visual Studio Code</span><button class="link" id="reset" title="Rebuild this ticket's world from scratch">↺ Reset ticket</button><button class="mini maxb" id="maxCode" title="Maximise the editor (hide the terminal)">▢</button></div>
             <div class="vs-body">
               <nav class="explorer" id="explorer" aria-label="Explorer"></nav>
               <div class="editor"><div class="etabs" id="etabs"></div><div class="epane" id="epane"></div></div>
@@ -282,14 +299,14 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     const ab = $("#ansb"); if (ab) ab.onclick = () => { if (nh < 3 && !confirm("Reveal the full answer? (You still get the XP.)")) return; P.answers[t.id] = true; save(); guidePanel(); };
     $$("#guide [data-copy]").forEach((x) => (x.onclick = async () => { const v = x.dataset.copy; try { await navigator.clipboard.writeText(v); flash("Copied ✂️"); } catch { flash("Couldn't copy: select it by hand."); } }));
     $$("#guide [data-run]").forEach((x) => (x.onclick = () => { exec(x.dataset.run); if (!isWide()) setPane("term"); }));
-    $$("#guide [data-put]").forEach((x) => (x.onclick = () => { const st = OD.solutionOf(t, world(t).s)[Number(x.dataset.put)]; FS.write(world(t).s, `${OD.ROOT}/${st.f}`, st.c); openFile(`${OD.ROOT}/${st.f}`); afterChange(); flash(`Wrote ${st.f}. Read it through before you run anything!`); if (!isWide()) setPane("code"); }));
+    $$("#guide [data-put]").forEach((x) => (x.onclick = () => { const st = OD.solutionOf(t, world(t).s)[Number(x.dataset.put)]; const fp = st.h ? `${OD.HOME}/${st.h}` : `${OD.ROOT}/${st.f}`; FS.write(world(t).s, fp, st.c); if (st.f) openFile(fp); afterChange(); flash(`Wrote ${st.f || "~/" + st.h}. Read it through before you run anything!`); if (!isWide()) setPane("code"); }));
   }
   function answerHtml(t, s) {
     const steps = OD.solutionOf(t, s);
     let n = 0;
     return `<ol class="ans">${steps.map((st, i) => {
-      if (typeof st === "string") { if (st === "yes") return `<li><span class="dim">Type</span> <code>yes</code> <span class="dim">when Terraform asks</span> <button class="mini" data-run="yes">▶</button></li>`; n++; return `<li><code class="cmd">$ ${esc(st)}</code> <button class="mini" data-run="${esc(st)}" title="Run it in the terminal">▶</button><button class="mini" data-copy="${esc(st)}" title="Copy">⧉</button></li>`; }
-      if (st.f) return `<li class="af"><div class="afh">📝 <b>${esc(st.f)}</b><span class="sp"></span><button class="mini" data-put="${i}" title="Write this into the file (overwrites it)">Put in file</button><button class="mini" data-copy="${esc(st.c)}">⧉ Copy</button></div><pre>${esc(st.c)}</pre></li>`;
+      if (typeof st === "string") { if (st === "yes") return `<li><span class="dim">Type</span> <code>yes</code> <span class="dim">when Terraform asks</span> <button class="mini" data-run="yes">▶</button></li>`; n++; const asks = /(^|&&\s*|;\s*)terraform( -chdir=\S+)? (apply|destroy)(?!.*-auto-approve)|^make apply/.test(st) && !/\.tfplan$|tfplan$/.test(st); return `<li><code class="cmd">$ ${esc(st)}</code> <button class="mini" data-run="${esc(st)}" title="Run it in the terminal">▶</button><button class="mini" data-copy="${esc(st)}" title="Copy">⧉</button>${asks ? `<br><span class="dim">…then read the plan and type</span> <code>yes</code> <button class="mini" data-run="yes">▶</button>` : ""}</li>`; }
+      if (st.f || st.h) return `<li class="af"><div class="afh">📝 <b>${esc(st.f || "~/" + st.h)}</b>${st.h ? ' <span class="dim">(in your home folder, not the repo)</span>' : ""}<span class="sp"></span><button class="mini" data-put="${i}" title="Write this into the file (overwrites it)">Put in file</button><button class="mini" data-copy="${esc(st.c)}">⧉ Copy</button></div><pre>${esc(st.c)}</pre></li>`;
       if (st.todo) return `<li>In the 🌐 <b>Preview</b> tab (${esc(st.url)}), add a todo: <i>${esc(st.todo)}</i></li>`;
       return "";
     }).join("")}</ol>${n ? "" : ""}`;
@@ -312,8 +329,8 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     $$("#explorer [data-file]").forEach((x) => (x.onclick = (e) => { if (e.target.dataset.del) return; openFile(x.dataset.file); }));
     $$("#explorer [data-del]").forEach((x) => (x.onclick = () => { const p = x.dataset.del; if (!confirm(`Delete ${OD.rel(p)}?`)) return; FS.rm(s, p); W.tabs = W.tabs.filter((tb) => tb !== p); if (W.active === p) W.active = W.tabs[0] || null; afterChange(); editorTabs(); }));
     $("#exsel").onchange = (e) => e.target.value && openFile(e.target.value);
-    $("#nf").onclick = () => { const n = prompt("New file (path inside ~/todo), e.g. Dockerfile or terraform/vpc.tf:"); if (!n) return; const p = FS.norm(s, n.trim(), OD.ROOT); if (!p.startsWith(OD.ROOT + "/")) return flash("Keep it inside the project folder.", true); if (!FS.isFile(s, p)) FS.write(s, p, ""); let d = FS.parent(p); while (d.startsWith(OD.ROOT + "/")) { W.open[OD.rel(d)] = true; d = FS.parent(d); } openFile(p); afterChange(); };
-    $("#nd").onclick = () => { const n = prompt("New folder (inside ~/todo), e.g. charts/todo/templates:"); if (!n) return; const p = FS.norm(s, n.trim(), OD.ROOT); FS.mkdir(s, p); let d = p; while (d.startsWith(OD.ROOT + "/")) { W.open[OD.rel(d)] = true; d = FS.parent(d); } afterChange(); };
+    $("#nf").onclick = () => { const n = prompt(`New file (path inside ~/${OD.REPO}), e.g. ${TR === "ecs" ? "Dockerfile or infra/main.tf" : "terraform/vpc.tf or k8s/memos.yaml"}:`); if (!n) return; const p = FS.norm(s, n.trim(), OD.ROOT); if (!p.startsWith(OD.ROOT + "/")) return flash("Keep it inside the project folder.", true); if (!FS.isFile(s, p)) FS.write(s, p, ""); let d = FS.parent(p); while (d.startsWith(OD.ROOT + "/")) { W.open[OD.rel(d)] = true; d = FS.parent(d); } openFile(p); afterChange(); };
+    $("#nd").onclick = () => { const n = prompt(`New folder (inside ~/${OD.REPO}), e.g. ${TR === "ecs" ? "infra/modules/vpc" : "helm"}:`); if (!n) return; const p = FS.norm(s, n.trim(), OD.ROOT); FS.mkdir(s, p); let d = p; while (d.startsWith(OD.ROOT + "/")) { W.open[OD.rel(d)] = true; d = FS.parent(d); } afterChange(); };
     $("#excl").onclick = () => { W.open = {}; explorer(); };
     vstatus();
   }
@@ -322,25 +339,27 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     const W = world(cur), s = W.s, el = $("#vstatus"); if (!el) return;
     const st = (() => { try { return OD.gitStatus(s); } catch { return null; } })();
     const changes = st ? st.staged.length + st.unstaged.length + st.untracked.length : 0;
-    el.innerHTML = `<span>⎇ ${esc(s.git.branch)}${changes ? ` · ${changes} change${changes > 1 ? "s" : ""}` : " ✓"}</span><span class="sp"></span><span id="savest">${W.active && W.active !== "preview" ? `${esc(lang(W.active))} · auto-saved` : ""}</span>`;
+    el.innerHTML = `<span>⎇ ${esc(s.git.branch)}${changes ? ` · ${changes} change${changes > 1 ? "s" : ""}` : " ✓"}</span><span class="sp"></span><span id="savest">${W.active && !SPECIAL(W.active) ? `${esc(lang(W.active))} · auto-saved` : ""}</span>`;
   }
 
   // ------------------------------------------------------------------ editor + preview
   const lang = (p) => { const n = FS.base(String(p)); return /^Dockerfile/.test(n) ? "Dockerfile" : /\.tf$|\.tfvars$|\.hcl$/.test(n) ? "HCL" : /\.ya?ml$/.test(n) ? "YAML" : /\.json$/.test(n) ? "JSON" : /\.(tsx?|m?js)$/.test(n) ? "TypeScript" : /\.md$/.test(n) ? "Markdown" : /\.tpl$/.test(n) ? "Helm" : "Plain Text"; };
   function openFile(p) { const W = world(cur); if (!W.tabs.includes(p)) W.tabs.push(p); if (W.tabs.length > 8) W.tabs.splice(0, W.tabs.length - 8); W.active = p; let d = FS.parent(p); while (d.startsWith(OD.ROOT + "/")) { W.open[OD.rel(d)] = true; d = FS.parent(d); } saveWorld(cur.id); editorTabs(); explorer(); if (!isWide() && pane !== "code") setPane("code"); }
+  function openGitHub(view) { const W = world(cur); W.gh = W.gh || {}; if (view) W.gh.view = view; if (!W.tabs.includes("github")) W.tabs.push("github"); W.active = "github"; saveWorld(cur.id); editorTabs(); if (!isWide() && pane !== "code") setPane("code"); }
   function openPreview(url) { const W = world(cur); if (url) W.url = /^[a-z]+:\/\//.test(url) ? url : "http://" + url; if (!W.tabs.includes("preview")) W.tabs.push("preview"); W.active = "preview"; saveWorld(cur.id); editorTabs(); if (!isWide() && pane !== "code") setPane("code"); }
   function editorTabs() {
     const W = world(cur), s = W.s;
-    W.tabs = W.tabs.filter((p) => p === "preview" || FS.isFile(s, p));
-    if (W.active && W.active !== "preview" && !FS.isFile(s, W.active)) W.active = W.tabs[0] || null;
-    $("#etabs").innerHTML = W.tabs.map((p) => `<button class="etab ${W.active === p ? "on" : ""}" data-tab="${esc(p)}" title="${esc(p === "preview" ? W.url : OD.rel(p))}">${p === "preview" ? "🌐 Preview" : `${icon(FS.base(p))} ${esc(FS.base(p))}`}<span class="x" data-close="${esc(p)}">×</span></button>`).join("") + (W.tabs.includes("preview") ? "" : `<button class="etab add" data-tab="preview" title="Open the browser preview">🌐 Preview</button>`);
-    $$("#etabs [data-tab]").forEach((b) => (b.onclick = (e) => { if (e.target.dataset.close) { W.tabs = W.tabs.filter((x) => x !== e.target.dataset.close); if (W.active === e.target.dataset.close) W.active = W.tabs[W.tabs.length - 1] || null; saveWorld(cur.id); editorTabs(); explorer(); return; } if (b.dataset.tab === "preview") openPreview(); else { W.active = b.dataset.tab; editorTabs(); explorer(); } }));
+    W.tabs = W.tabs.filter((p) => SPECIAL(p) || FS.isFile(s, p));
+    if (W.active && !SPECIAL(W.active) && !FS.isFile(s, W.active)) W.active = W.tabs[0] || null;
+    $("#etabs").innerHTML = W.tabs.map((p) => `<button class="etab ${W.active === p ? "on" : ""}" data-tab="${esc(p)}" title="${esc(p === "preview" ? W.url : p === "github" ? "github.com/" + OD.ORG + "/" + OD.REPO : OD.rel(p))}">${p === "preview" ? "🌐 Preview" : p === "github" ? "🐙 GitHub" : `${icon(FS.base(p))} ${esc(FS.base(p))}`}<span class="x" data-close="${esc(p)}">×</span></button>`).join("") + (W.tabs.includes("preview") ? "" : `<button class="etab add" data-tab="preview" title="Open the browser preview">🌐 Preview</button>`) + (W.tabs.includes("github") ? "" : `<button class="etab add" data-tab="github" title="Open your repo on (simulated) GitHub: code, commits, Actions runs, secrets">🐙 GitHub</button>`);
+    $$("#etabs [data-tab]").forEach((b) => (b.onclick = (e) => { if (e.target.dataset.close) { W.tabs = W.tabs.filter((x) => x !== e.target.dataset.close); if (W.active === e.target.dataset.close) W.active = W.tabs[W.tabs.length - 1] || null; saveWorld(cur.id); editorTabs(); explorer(); return; } if (b.dataset.tab === "preview") openPreview(); else if (b.dataset.tab === "github") openGitHub(); else { W.active = b.dataset.tab; editorTabs(); explorer(); } }));
     renderEditor();
   }
   function renderEditor() {
     const W = world(cur), s = W.s, ep = $("#epane"); if (!ep) return;
     if (!W.active) { ep.innerHTML = `<div class="welcome"><h3>👋 Nothing open</h3><p>Click a file in the Explorer, or type <code>code Dockerfile</code> in the terminal to create/open one.</p><p>Open the <b>🌐 Preview</b> tab to see the app in a browser.</p><p class="dim">Files save automatically as you type.</p></div>`; vstatus(); return; }
     if (W.active === "preview") return renderPreview();
+    if (W.active === "github") return renderGitHub();
     const p = W.active, content = FS.read(s, p) ?? "", L = lang(p);
     ep.innerHTML = `<div class="crumbs">${esc(OD.rel(p)).split("/").join(" › ")}</div><div class="code"><div class="gutter" id="gut"></div><div class="cwrap"><pre class="hl" id="hl" aria-hidden="true"></pre><textarea id="ta" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Editor for ${esc(OD.rel(p))}"></textarea></div></div>`;
     const ta = $("#ta"), hl = $("#hl"), gut = $("#gut");
@@ -385,26 +404,92 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     const W = world(cur), s = W.s, ep = $("#epane");
     const r = OD.http(s, W.url);
     let body;
-    if (r.error) body = `<div class="perr"><h3>🦖 This site can’t be reached</h3><pre>${esc(r.msg)}</pre><p class="dim">The browser preview uses the same simulated network as curl.${/localhost/.test(W.url) ? " Is something running on that port? (npm start, docker run -p …, or kubectl port-forward)" : ""}</p></div>`;
+    if (r.error) body = `<div class="perr"><h3>🦖 This site can’t be reached</h3><pre>${esc(r.msg)}</pre><p class="dim">The browser preview uses the same simulated network as curl.${/localhost/.test(W.url) ? " Is something running on that port? (docker run -p …, or kubectl port-forward)" : ""}</p></div>`;
     else if (r.argoUi) body = argoUi(s);
     else if (r.app) {
       OD.note(s, "visited:" + String(r.app.where || "?").split(":")[0]);
-      const store = s.stores[r.app.store] || { todos: [] };
-      const todos = store.todos;
-      body = `<div class="todoapp ${r.app.css ? "" : "nocss"}"><main><h1>Todos</h1><form id="addf"><input id="addi" maxlength="200" placeholder="What needs to be done?" autocomplete="off"><button>Add</button></form>${todos.length ? `<ul>${todos.map((x, i) => `<li><button class="chk ${x.done ? "on" : ""}" data-t="${i}">${x.done ? "✓" : ""}</button><span class="${x.done ? "dn" : ""}">${esc(x.title)}</span><button class="del" data-d="${i}">Delete</button></li>`).join("")}</ul><p class="left">${todos.filter((x) => !x.done).length} ${todos.filter((x) => !x.done).length === 1 ? "task" : "tasks"} left</p>` : `<p class="empty">Nothing to do yet. Add your first task above.</p>`}<footer>devops-todo v${esc(r.app.version)} · served by ${esc(r.app.where || "")}${r.app.pod ? ` (${esc(r.app.pod)})` : ""}</footer></main></div>${r.app.css ? "" : `<p class="warn">⚠️ The page has no styling: <code>/_next/static/…css</code> returned 404. Did the image copy <code>.next/static</code>?</p>`}`;
+      if (r.app.memos) {
+        const key = String(r.app.where || "local"); s.stores[key] = s.stores[key] || { memos: [] }; const ms = s.stores[key].memos;
+        body = `<div class="memosapp"><aside><b>✍️ Memos</b><span class="dim">v${esc(OD.MEMOS_VERSION || "0.26.0")}</span></aside><main><form id="addf"><textarea id="addi" maxlength="500" placeholder="Any thoughts…" aria-label="New memo"></textarea><button class="btn sm primary">Save</button></form>${ms.length ? ms.map((x, i) => `<article><small class="dim">${esc(x.at)}</small><p>${esc(x.text)}</p><button class="del" data-d="${i}">Delete</button></article>`).join("") : `<p class="empty">No memos yet. Write your first one above.</p>`}<footer>served by ${esc(r.app.where || "")}${r.app.pod ? ` (${esc(r.app.pod)})` : ""}${r.server ? ` · via ${esc(r.server)}` : ""}</footer></main></div>`;
+      } else body = `<div class="perr ok"><h3>${r.status} <small class="dim">${esc(r.type || "")}</small></h3><pre>${esc(String(r.body))}</pre><p class="dim">served by ${esc(r.app.where || "")}${r.app.pod ? ` (${esc(r.app.pod)})` : ""}</p></div>`;
     } else body = `<div class="perr"><h3>${r.status}</h3><pre>${esc(String(r.body).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim())}</pre>${r.why ? `<p class="dim">💡 ${esc(r.why)}</p>` : ""}${r.status === 500 ? `<p class="dim">💡 A 500 means the app crashed handling the request. Check the logs (docker logs … / kubectl logs …).</p>` : ""}</div>`;
-    ep.innerHTML = `<div class="pv"><form class="pvbar" id="pvf"><button type="button" class="mini" id="pvr" title="Reload">⟳</button><span class="lock">${/^https/.test(W.url) && !r.error ? "🔒" : "ⓘ"}</span><input id="pvu" value="${esc(W.url)}" spellcheck="false" autocapitalize="off" aria-label="URL"><button class="mini">Go</button></form><div class="pvq">${[...new Set([...(s.local.server ? [s.local.server.port] : []), ...s.docker.containers.filter((c) => c.status === "running").flatMap((c) => c.ports.map((x) => x.host)), ...((s.k8s.forwards || []).map((f) => f.local)), 3000])].map((n) => `http://localhost:${n}`).concat(`https://${OD.HOST}`).map((u) => `<button class="chip" data-u="${u}">${u.replace(/^https?:\/\//, "")}</button>`).join("")}</div><div class="pvbody">${body}</div></div>`;
+    ep.innerHTML = `<div class="pv"><form class="pvbar" id="pvf"><button type="button" class="mini" id="pvr" title="Reload">⟳</button><span class="lock">${/^https/.test(W.url) && !r.error ? "🔒" : "ⓘ"}</span><input id="pvu" value="${esc(W.url)}" spellcheck="false" autocapitalize="off" aria-label="URL"><button class="mini">Go</button></form><div class="pvq">${[...new Set([...(s.local.server ? [s.local.server.port] : []), ...s.docker.containers.filter((c) => c.status === "running").flatMap((c) => c.ports.map((x) => x.host)), ...((s.k8s.forwards || []).map((f) => f.local))])].map((n) => `http://localhost:${n}`).concat(`https://${OD.HOST}`).map((u) => `<button class="chip" data-u="${u}">${u.replace(/^https?:\/\//, "")}</button>`).join("")}</div><div class="pvbody">${body}</div></div>`;
     $("#pvf").onsubmit = (e) => { e.preventDefault(); W.url = $("#pvu").value.trim(); if (!/^[a-z]+:\/\//.test(W.url)) W.url = "http://" + W.url; renderPreview(); saveWorld(cur.id); refreshChecks(); };
     $("#pvr").onclick = () => { renderPreview(); refreshChecks(); };
     $$(".pvq [data-u]").forEach((b) => (b.onclick = () => { W.url = b.dataset.u; renderPreview(); refreshChecks(); }));
     const af = $("#addf");
     if (af) {
-      af.onsubmit = (e) => { e.preventDefault(); const v = $("#addi").value.trim(); if (!v) return; const r2 = OD.http(s, W.url); if (r2.app && s.stores[r2.app.store]) { s.stores[r2.app.store].todos.unshift({ id: Date.now() % 1e9, title: v, done: false }); } afterChange(); renderPreview(); };
-      $$(".todoapp [data-t]").forEach((b) => (b.onclick = () => { const st = s.stores[r.app.store]; st.todos[b.dataset.t].done = !st.todos[b.dataset.t].done; afterChange(); renderPreview(); }));
-      $$(".todoapp [data-d]").forEach((b) => (b.onclick = () => { const st = s.stores[r.app.store]; st.todos.splice(b.dataset.d, 1); afterChange(); renderPreview(); }));
+      const key = String((r.app && r.app.where) || "local"), st = s.stores[key];
+      af.onsubmit = (e) => { e.preventDefault(); const v = $("#addi").value.trim(); if (!v || !st) return; st.memos.unshift({ text: v, at: new Date().toLocaleString() }); afterChange(); renderPreview(); };
+      $$(".memosapp [data-d]").forEach((b) => (b.onclick = () => { st.memos.splice(Number(b.dataset.d), 1); afterChange(); renderPreview(); }));
     }
     vstatus();
     refreshChecks();
+  }
+  // ------------------------------------------------------------------ 🐙 the simulated GitHub: code, commits, PRs, Actions (runs, jobs, step logs, Run workflow), secrets
+  const ICON = (c) => (c === "success" ? '<span class="g">✓</span>' : c === "failure" ? '<span class="r">✗</span>' : c === "skipped" ? '<span class="dim">⊘</span>' : c === "cancelled" ? '<span class="dim">⊘</span>' : '<span class="y">●</span>');
+  const short = (x) => String(x || "").slice(0, 7);
+  function ghWorkflows(files) {
+    return Object.keys(files).filter((p) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(p)).map((p) => { let wf = {}; try { wf = window.jsyaml.load(files[p]) || {}; } catch { wf = {}; } const on = wf.on ?? wf[true] ?? {}; const disp = typeof on === "string" ? on === "workflow_dispatch" : Array.isArray(on) ? on.includes("workflow_dispatch") : on && typeof on === "object" && "workflow_dispatch" in on; return { path: p, file: p.split("/").pop(), name: wf.name || p.split("/").pop(), dispatch: disp, inputs: (disp && on.workflow_dispatch && on.workflow_dispatch.inputs) || {} }; });
+  }
+  function renderGitHub() {
+    const W = world(cur), s = W.s, ep = $("#epane"); if (!ep) return;
+    const G = (W.gh = W.gh || {}); G.view = G.view || "code"; G.open = G.open || {};
+    const files = OD.remoteFiles(s, "main") || {}, head = s.git.remote.main, hc = head && s.git.commits[head];
+    const runs = s.gh.runs.slice().reverse(), prs = s.git.prs || [];
+    const tabs = [["code", "<> Code"], ["commits", "⎇ Commits"], ["pulls", `⇅ Pull requests${prs.filter((x) => x.state === "open").length ? ` <span class="cnt">${prs.filter((x) => x.state === "open").length}</span>` : ""}`], ["actions", `▶ Actions${runs.length ? ` <span class="cnt">${runs.length}</span>` : ""}`], ["settings", "⚙ Secrets"]];
+    let body = "";
+    if (G.view === "code") {
+      const dir = G.path || "";
+      const kids = new Map();
+      for (const p of Object.keys(files)) { if (dir && !p.startsWith(dir + "/")) continue; const rest = dir ? p.slice(dir.length + 1) : p; const [first, ...more] = rest.split("/"); kids.set(first, more.length ? "dir" : "file"); }
+      const list = [...kids.entries()].sort((a, b) => (a[1] === b[1] ? a[0].localeCompare(b[0]) : a[1] === "dir" ? -1 : 1));
+      const crumbs = [`<a data-path="">${esc(OD.REPO)}</a>`].concat(dir ? dir.split("/").map((seg, i, arr) => `<a data-path="${esc(arr.slice(0, i + 1).join("/"))}">${esc(seg)}</a>`) : []).join(" / ");
+      if (G.file && files[G.file] !== undefined) body = `<div class="ghc"><div class="ghcrumb">${crumbs} / <b>${esc(G.file.split("/").pop())}</b> <button class="mini" data-path="${esc(dir)}">← back</button></div><pre class="ghfile">${esc(files[G.file])}</pre></div>`;
+      else body = `<div class="ghc">${hc ? `<div class="ghlast"><b>${esc(hc.author || "dev")}</b> ${esc(String(hc.msg).split("\n")[0])} <span class="dim">· ${short(head)} · ${Object.keys(s.git.commits).length} commits</span></div>` : `<p class="dim">Nothing pushed yet.</p>`}<div class="ghcrumb">${crumbs}</div><div class="ghlist">${list.map(([n, k]) => `<div class="ghrow" data-${k === "dir" ? "path" : "file"}="${esc(dir ? dir + "/" + n : n)}">${k === "dir" ? "📁" : "📄"} ${esc(n)}</div>`).join("") || `<p class="dim">Empty.</p>`}</div>${!dir && files["README.md"] ? `<h4>README.md</h4><pre class="ghfile">${esc(files["README.md"])}</pre>` : ""}</div>`;
+    } else if (G.view === "commits") {
+      const out = []; let c = head, n = 0; while (c && s.git.commits[c] && n < 60) { out.push(s.git.commits[c]); c = s.git.commits[c].parent; n++; }
+      body = `<div class="ghc"><p class="dim">Commits on <b>main</b> (what GitHub has, after your pushes).</p>${out.map((x) => { const r2 = runs.filter((r) => r.sha === x.id); const st = r2.length ? (r2.every((r) => r.conclusion === "success" || r.conclusion === "skipped") ? "success" : r2.some((r) => r.conclusion === "failure") ? "failure" : "pending") : ""; return `<div class="ghrow2"><span>${st ? ICON(st) : "·"}</span><div><b>${esc(String(x.msg).split("\n")[0])}</b><br><small class="dim">${esc(x.author || "dev")} · ${short(x.id)}${r2.length ? ` · ${r2.map((r) => esc(r.name)).join(", ")}` : ""}</small></div></div>`; }).join("") || `<p class="dim">No commits yet.</p>`}</div>`;
+    } else if (G.view === "pulls") {
+      body = `<div class="ghc">${prs.length ? prs.slice().reverse().map((x) => `<div class="ghrow2"><span>${x.state === "merged" ? "🟣" : x.state === "open" ? "🟢" : "⚪"}</span><div><b>#${x.number} ${esc(x.title || "")}</b><br><small class="dim">${esc(x.branch || "")} → main · ${esc(x.state)}</small></div></div>`).join("") : `<p class="dim">No pull requests. On your own repo you can push to main directly; on a team you'd use <code>git switch -c</code>, <code>git push -u origin BRANCH</code> and <code>gh pr create</code>.</p>`}</div>`;
+    } else if (G.view === "actions") {
+      const wfs = ghWorkflows(files);
+      const run = G.run && s.gh.runs.find((r) => String(r.id) === String(G.run));
+      if (run) {
+        body = `<div class="ghc"><button class="mini" id="ghback">← All runs</button><h3>${ICON(run.conclusion)} ${esc(run.name)} <span class="dim">#${run.id}</span></h3><p class="dim">${esc(run.title || "")} · ${esc(run.event)}${run.parentName ? ` after ${esc(run.parentName)}` : ""} · ${esc(run.branch)} · ${short(run.sha)} · by ${esc(run.actor || "dev")}${run.inputs && Object.keys(run.inputs).length ? ` · inputs: ${esc(Object.entries(run.inputs).map(([k, v]) => `${k}=${v}`).join(", "))}` : ""}</p>${run.jobs.map((j, ji) => `<div class="ghjob"><div class="ghjh">${ICON(j.conclusion)} <b>${esc(j.name)}</b></div>${(j.steps || []).map((st, si) => { const k = `${run.id}:${ji}:${si}`; const open = G.open[k] ?? (st.conclusion === "failure"); return `<div class="ghstep"><button class="ghsb" data-step="${k}">${open ? "▾" : "▸"} ${ICON(st.conclusion)} ${esc(st.name)}</button>${open ? `<pre class="ghlog">${ansi(st.log || "(no output)")}</pre>` : ""}</div>`; }).join("")}</div>`).join("")}</div>`;
+      } else {
+        const sel = wfs.find((w) => w.file === G.wf);
+        body = `<div class="ghc ghact"><div class="ghwfs"><b>Workflows</b>${wfs.map((w) => `<button class="ghwf ${G.wf === w.file ? "on" : ""}" data-wf="${esc(w.file)}">${esc(w.name)}</button>`).join("") || `<p class="dim">No workflows on main yet. Push a file in .github/workflows/.</p>`}</div><div class="ghruns">${sel && sel.dispatch ? `<form class="ghdisp" id="ghdisp"><b>Run workflow</b> <span class="dim">· ${esc(sel.file)} on main</span>${Object.entries(sel.inputs).map(([k, d]) => `<label>${esc(k)}${d && d.required ? " *" : ""}<input name="${esc(k)}" placeholder="${esc((d && d.description) || "")}" value="${esc(d && d.default !== undefined ? String(d.default) : "")}"></label>`).join("")}<button class="btn sm primary">▶ Run workflow</button></form>` : sel ? `<p class="dim">${esc(sel.name)} can't be started by hand (no workflow_dispatch trigger).</p>` : ""}${runs.filter((r) => !sel || r.file === sel.path || r.file === sel.file).map((r) => `<button class="ghrun" data-run="${r.id}">${ICON(r.conclusion)} <b>${esc(r.name)}</b> <span class="dim">${esc(r.title || "")}</span><br><small class="dim">#${r.id} · ${esc(r.event)}${r.parentName ? ` after ${esc(r.parentName)}` : ""} · ${esc(r.branch)} · ${short(r.sha)}</small></button>`).join("") || `<p class="dim">No runs yet.</p>`}</div></div>`;
+      }
+    } else {
+      body = `<div class="ghc"><p class="dim">Repository secrets: workflows read them as <code>\${{ secrets.NAME }}</code>. Values are never shown again after you save them.</p>${(s.gh.secrets || []).map((x) => `<div class="ghrow2"><span>🔒</span><div><b>${esc(x.name)}</b><br><small class="dim">value hidden</small></div><button class="mini" data-delsec="${esc(x.name)}">Delete</button></div>`).join("") || `<p class="dim">No secrets yet.</p>`}<form class="ghdisp" id="ghsec"><b>New repository secret</b><label>Name<input name="n" placeholder="AWS_ROLE_ARN" autocomplete="off"></label><label>Value<input name="v" autocomplete="off"></label><button class="btn sm primary">Add secret</button></form><p class="dim">Same as <code>gh secret set NAME --body VALUE</code> in the terminal.</p></div>`;
+    }
+    ep.innerHTML = `<div class="gh"><div class="ghh">🐙 <b>${esc(OD.ORG)} / ${esc(OD.REPO)}</b> <span class="dim">(simulated GitHub)</span><span class="sp"></span><button class="mini" id="ghre" title="Refresh">⟳</button></div><nav class="ghtabs">${tabs.map(([k, l]) => `<button data-ghv="${k}" class="${G.view === k ? "on" : ""}">${l}</button>`).join("")}</nav><div class="ghbody">${body}</div></div>`;
+    const go = () => { saveWorld(cur.id); renderGitHub(); };
+    $("#ghre").onclick = () => renderGitHub();
+    $$("[data-ghv]", ep).forEach((b) => (b.onclick = () => { G.view = b.dataset.ghv; G.run = null; go(); }));
+    $$("[data-path]", ep).forEach((b) => (b.onclick = () => { G.path = b.dataset.path; G.file = null; go(); }));
+    $$("[data-file]", ep).forEach((b) => (b.onclick = () => { G.file = b.dataset.file; go(); }));
+    $$("[data-wf]", ep).forEach((b) => (b.onclick = () => { G.wf = G.wf === b.dataset.wf ? null : b.dataset.wf; go(); }));
+    $$("[data-run]", ep).forEach((b) => (b.onclick = () => { G.run = b.dataset.run; go(); }));
+    $$("[data-step]", ep).forEach((b) => (b.onclick = () => { const k = b.dataset.step; const cur2 = b.textContent.trim().startsWith("▾"); G.open[k] = !cur2; go(); }));
+    const back = $("#ghback"); if (back) back.onclick = () => { G.run = null; go(); };
+    const df = $("#ghdisp");
+    if (df) df.onsubmit = (e) => {
+      e.preventDefault();
+      const inputs = {}; for (const el of $$("input", df)) if (el.value.trim() !== "") inputs[el.name] = el.value.trim();
+      const r = OD.ciDispatch(s, G.wf, "main", inputs);
+      if (r.err) return flash(r.err, true);
+      const all = (r.runs || []).flatMap((x) => [x, ...(x.followUps || [])]);
+      W.lines.push(`<span class="dim">🐙 Run workflow: ${esc(G.wf)} on main${Object.keys(inputs).length ? ` (${esc(Object.entries(inputs).map(([k, v]) => `${k}=${v}`).join(", "))})` : ""}</span>`);
+      for (const x of all) W.lines.push(`${ICON(x.conclusion)} GitHub Actions · ${esc(x.name)} #${x.id} ${esc(x.conclusion)}`);
+      paintTerm(); afterChange(); G.run = all.length ? all[all.length - 1].id : null; go();
+      flash(all.length ? `Ran ${all.map((x) => x.name).join(" → ")}.` : "Dispatched.");
+    };
+    const sf = $("#ghsec");
+    if (sf) sf.onsubmit = (e) => { e.preventDefault(); const n = sf.n.value.trim(), v = sf.v.value; if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(n)) return flash("Secret names can only contain letters, numbers and _, and can't start with a number.", true); if (!v) return flash("Give the secret a value.", true); s.gh.secrets = (s.gh.secrets || []).filter((x) => x.name !== n).concat({ name: n, value: v }); afterChange(); go(); flash(`Saved secret ${n}.`); };
+    $$("[data-delsec]", ep).forEach((b) => (b.onclick = () => { if (!confirm(`Delete secret ${b.dataset.delsec}?`)) return; s.gh.secrets = s.gh.secrets.filter((x) => x.name !== b.dataset.delsec); afterChange(); go(); }));
+    vstatus();
   }
   function argoUi(s) {
     const apps = OD.k8sObjs(s, "Application", "argocd").map((a) => OD.argoApp(s, a.metadata.name));
@@ -416,7 +501,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
   let hi = 0;
   function terminal() {
     const W = world(cur), s = W.s, input = $("#cmd");
-    if (!W.lines.length) W.lines.push(`<span class="dim">Welcome to ${esc(cur.id)}. You're on your laptop in ~/todo. Type <b>help</b> for commands, or read the 🧭 Guide.</span>`);
+    if (!W.lines.length) W.lines.push(`<span class="dim">Welcome to ${esc(cur.id)}. You're on your laptop in ~/${esc(OD.REPO)}. Type <b>help</b> for commands, or read the 🧭 Guide.</span>`);
     paintTerm();
     hi = s.history.length;
     $("#cmdf").onsubmit = (e) => { e.preventDefault(); const v = input.value; input.value = ""; exec(v); };
@@ -444,8 +529,9 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     if (r.editor && r.editor.path) openFile(r.editor.path);
     if (r.editor && r.editor.url) openPreview(r.editor.url);
     afterChange();
-    if (W.active && W.active !== "preview" && document.activeElement !== $("#ta")) { const ta = $("#ta"); if (ta && ta.value !== FS.read(s, W.active)) renderEditor(); }
+    if (W.active && !SPECIAL(W.active) && document.activeElement !== $("#ta")) { const ta = $("#ta"); if (ta && ta.value !== FS.read(s, W.active)) renderEditor(); }
     if (W.active === "preview") renderPreview();
+    if (W.active === "github") renderGitHub();
   }
   function afterChange(fromEditor) {
     saveWorld(cur.id);
@@ -453,7 +539,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     if (!fromEditor) editorTabsLight();
     refreshChecks();
   }
-  function editorTabsLight() { const W = world(cur); const before = W.tabs.length; W.tabs = W.tabs.filter((p) => p === "preview" || FS.isFile(W.s, p)); if (W.tabs.length !== before) editorTabs(); }
+  function editorTabsLight() { const W = world(cur); const before = W.tabs.length; W.tabs = W.tabs.filter((p) => SPECIAL(p) || FS.isFile(W.s, p)); if (W.tabs.length !== before) editorTabs(); }
   const SUB = {
     docker: ["build", "run", "ps", "logs", "stop", "start", "rm", "images", "rmi", "volume", "tag", "push", "pull", "login", "inspect", "exec"],
     kubectl: ["get", "describe", "logs", "apply", "delete", "rollout", "scale", "port-forward", "create", "exec", "config"],
@@ -492,7 +578,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
       <h3>🧠 What a senior wants you to take away</h3><p>${t.debrief}</p>
       <h3>🎤 Say this in an interview</h3><blockquote>${esc(t.interview)}</blockquote>
       <h3>🧑‍🤝‍🧑 Team habit</h3><p>${t.team}</p>
-      <div class="row">${next ? `<button class="btn primary" id="nx">Next: ${next.id} →</button>` : `<p><b>You shipped the whole project${P.name ? `, ${esc(P.name)}` : ""}.</b> 🏆 From laptop to EKS and back. Reset any ticket to practise it again.</p>`}<button class="btn ghost" id="cl">Stay here</button></div></div>`;
+      <div class="row">${next ? `<button class="btn primary" id="nx">Next: ${next.id} →</button>` : `<p><b>You built the whole project${P.name ? `, ${esc(P.name)}` : ""}.</b> 🏆 Your repo now matches ${esc(TD.repo)} on GitHub, file for file. Reset any ticket to practise it again.</p>`}<button class="btn ghost" id="cl">Stay here</button></div></div>`;
     $("#cl").onclick = () => { m.hidden = true; render(); };
     const nx = $("#nx"); if (nx) nx.onclick = () => { P.current = next.id; save(); m.hidden = true; render(); };
   }
@@ -506,7 +592,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     const W = world(cur), el = $("#chat"); if (!el) return;
     W.chat = W.chat || []; W.coachMem = W.coachMem || {};
     const ai = aiCfg(), m = person("maya");
-    if (!W.chat.length) W.chat.push({ who: "maya", text: `Hey${P.name ? " " + P.name : ""} 👋 I'm Maya, your supervisor. I won't hand you answers, but I'll point you in the right direction.\n\nTry: *"I'm stuck"*, *"what does this error mean?"*, *"what's a PVC?"* or *"hint"*.` });
+    if (!W.chat.length) W.chat.push({ who: "maya", text: `Hey${P.name ? " " + P.name : ""} 👋 I'm Maya, your supervisor. I won't hand you answers, but I'll point you in the right direction.\n\nTry: *"I'm stuck"*, *"what does this error mean?"*, *"what's IRSA?"* or *"hint"*.` });
     el.innerHTML = `<div class="ch-h"><span class="av">${m.avatar}</span><div><b>Maya</b> <small>${ai.key ? "AI mode · your Claude API key" : "built-in coach"}</small></div><span class="sp"></span><button class="mini" id="chs" title="Settings">⚙️</button><button class="mini" id="chx" title="Close">✕</button></div>
       ${chatSettings ? `<div class="ch-set"><p><b>AI mode</b> lets Maya answer anything, using Claude. It needs <b>your own</b> Anthropic API key (console.anthropic.com → API keys). Each question costs about a cent, billed to your account. The key stays in this browser: it isn't synced and is only sent to api.anthropic.com.</p><p class="dim">Maya sees the ticket, your checks, your last command and its output, and the file you have open.</p>${ai.key ? `<p>✅ Key saved.</p><button class="btn sm ghost" id="aioff">Remove key (back to built-in coach)</button>` : `<div class="cp"><input id="aikey" type="password" placeholder="sk-ant-…" autocomplete="off" aria-label="Anthropic API key"><button class="btn sm primary" id="aion">Save</button></div>`}</div>` : ""}
       <div class="ch-log" id="chlog">${W.chat.map((x) => `<div class="cm ${x.who === "me" ? "me" : "maya"}">${x.who === "maya" ? md(x.text) : esc(x.text)}</div>`).join("")}${chatBusy ? `<div class="cm maya typing">Maya is typing…</div>` : ""}</div>
@@ -527,7 +613,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
     W.chat.push({ who: "me", text: q });
     if (!ai.key) { W.chat.push({ who: "maya", text: OD.coachReply(W.s, t, q, W.coachMem) }); saveWorld(t.id); chat(); return; }
     chatBusy = true; chat();
-    const ctx = OD.coachContext(W.s, t, { file: W.active && W.active !== "preview" ? W.active : null, hints: P.hints[t.id] || 0, answer: !!P.answers[t.id] });
+    const ctx = OD.coachContext(W.s, t, { file: W.active && !SPECIAL(W.active) ? W.active : null, hints: P.hints[t.id] || 0, answer: !!P.answers[t.id] });
     const r = await OD.coachAI(ai.key, W.chat, ctx);
     chatBusy = false;
     W.chat.push({ who: "maya", text: r.text || `⚠️ ${r.error}\n\n(Built-in coach:) ${OD.coachReply(W.s, t, q, W.coachMem)}` });
@@ -538,19 +624,22 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
 
   // ------------------------------------------------------------------ binder + stories
   function binder() {
-    const sec = [
-      ["Docker", [["docker build -t todo:dev .", "build an image from ./Dockerfile"], ["docker run -d --name todo -p 3000:3000 -v todo-data:/data todo:2.0", "run it: detached, named, port, volume"], ["docker ps -a · docker logs todo", "what's running · why did it crash"], ["docker rm -f todo", "remove a container (volumes survive)"], ["docker images · docker inspect IMG", "sizes · user, env, cmd"], ["trivy image --severity HIGH,CRITICAL IMG", "scan for CVEs"]]],
-      ["Terraform", [["terraform init", "download providers/modules, set up the backend (again after adding either)"], ["terraform fmt -recursive · validate", "tidy · check"], ["terraform plan", "preview (+ create, ~ change, - destroy)"], ["terraform apply (yes)", "make it so"], ["terraform destroy -target=ADDR", "remove one thing first"], ["terraform state list · output", "what Terraform manages · outputs"]]],
-      ["Git + GitHub", [["git switch -c my-branch", "new branch"], ["git add . && git commit -m \"msg\"", "save a snapshot"], ["git push -u origin my-branch", "upload the branch"], ["gh pr create --fill", "open a PR"], ["gh pr checks · gh run view --log-failed", "CI status · the failing line"], ["gh pr merge --squash --delete-branch", "merge it"], ["git switch main && git pull", "back to an up-to-date main"]]],
-      ["Kubernetes", [["aws eks update-kubeconfig --name todo-eks --region eu-west-2", "connect kubectl"], ["kubectl get pods -n todo", "what's running"], ["kubectl describe pod NAME -n todo", "details + Events (the answer is usually here)"], ["kubectl logs deploy/todo -n todo", "app output"], ["kubectl get pvc,sc -n todo", "storage"], ["kubectl port-forward svc/todo -n todo 8080:80", "reach a Service from your laptop"]]],
-      ["Helm + ArgoCD", [["helm lint charts/todo", "check a chart"], ["helm template todo charts/todo", "see the YAML it makes"], ["kubectl apply -f argocd/todo-app.yaml", "create the Application"], ["argocd login --core", "use your kubeconfig"], ["argocd app get todo", "sync + health"], ["argocd app sync todo", "sync now"]]],
-      ["AWS CLI", [["aws sts get-caller-identity", "who am I"], ["aws ecr describe-images --repository-name todo", "image tags in ECR"], ["aws eks list-clusters", "clusters"], ["aws elbv2 describe-load-balancers", "load balancers"], ["aws ec2 describe-volumes", "EBS disks (orphans cost money)"]]],
+    const sec = TR === "ecs" ? [
+      ["Docker", [["docker build -f Dockerfile.single-stage -t memos:single .", "build from another Dockerfile"], ["docker build --platform linux/amd64 -t memos:v1 .", "build for Fargate (x86) on an Apple-silicon Mac"], ["docker run -d --name memos -p 8081:8081 memos:multi", "run it: detached, named, port"], ["docker ps -a · docker logs memos", "what's running · why did it crash"], ["docker images · docker inspect IMG", "sizes · user, env, entrypoint"], ["trivy image --severity HIGH,CRITICAL IMG", "scan for CVEs"]]],
+      ["Terraform", [["cd bootstrap && terraform init && terraform apply", "the stack that outlives everything"], ["terraform -chdir=infra plan", "run in another folder"], ["terraform apply -var image_url=…/memos:TAG", "deploy a specific image"], ["terraform output", "role ARNs, URLs"], ["terraform fmt -recursive · validate", "tidy · check"], ["tfsec infra", "security scan"]]],
+      ["AWS CLI", [["aws ecr get-login-password --region eu-west-1 | docker login --username AWS --password-stdin REGISTRY", "log Docker in to ECR"], ["aws ecr describe-images --repository-name memos", "image tags in ECR"], ["aws ecs describe-services --cluster memos-cluster --services memos-service", "is the service healthy? (events)"], ["aws logs tail /ecs/memos", "the task's logs"], ["aws elbv2 describe-target-health --target-group-arn ARN", "why the ALB says 502/503"]]],
+      ["Git + GitHub", [["git add -A && git commit -m \"msg\" && git push", "ship a change"], ["gh secret set NAME --body VALUE · gh secret list", "repo secrets"], ["gh workflow run deploy.yml -f image_tag=SHA", "run a workflow by hand"], ["gh run list · gh run view ID --log-failed", "CI runs · the failing line"], ["🐙 GitHub tab", "commits, Actions runs with logs, Run workflow, secrets"]]],
+    ] : [
+      ["Terraform + make", [["terraform -chdir=terraform init", "providers, modules, backend"], ["make plan · make apply", "preview · build everything"], ["make destroy · make check", "safe teardown · what still costs money"], ["terraform -chdir=terraform destroy -target=helm_release.nginx_ingress", "remove one thing first"], ["terraform -chdir=terraform state list", "what Terraform manages"]]],
+      ["Kubernetes", [["aws eks update-kubeconfig --region eu-west-2 --name eks-lab", "connect kubectl"], ["kubectl get pods -A · kubectl get nodes", "everything running · workers"], ["kubectl describe certificate memos-tls -n memos", "why HTTPS isn't ready"], ["kubectl logs deploy/memos -n memos", "app output"], ["kubectl exec deploy/memos -n memos -- env", "the pod's environment"], ["kubectl get application -n argocd", "ArgoCD sync + health"]]],
+      ["DNS", [["dig TXT _acme-challenge.app.lab.myegh.com", "is the challenge record there?"], ["dig +short app.lab.myegh.com", "where the name points"], ["aws route53 list-resource-record-sets --hosted-zone-id ID", "records, including the SOA"], ["aws route53 change-resource-record-sets --hosted-zone-id ID --change-batch file://~/x.json", "change records"], ["sleep 900", "wait for a cached answer to expire"]]],
+      ["Git + CI", [["git add -A && git commit -m \"msg\" && git push", "ArgoCD deploys what's on main"], ["pre-commit install · pre-commit run --all-files", "local checks"], ["gh run list · gh run view ID --log-failed", "CI runs · the failing line"], ["🐙 GitHub tab", "commits, Actions runs with logs, secrets"]]],
     ];
     modal(`<div class="sheet binder" role="dialog" aria-modal="true" aria-label="Binder"><div class="ed-h"><b>📒 The Binder</b><span class="sp"></span><button class="btn sm ghost" data-close>Close</button></div><div class="bbody">${sec.map(([h, rows]) => `<h3>${h}</h3><table>${rows.map(([c, d]) => `<tr><td><code>${esc(c)}</code></td><td>${d}</td></tr>`).join("")}</table>`).join("")}<p class="dim">Type <code>help</code> in the terminal for every command. Most commands also accept <code>--help</code>.</p></div></div>`);
   }
   function stories() {
     const done = T.filter((t) => P.done[t.id]);
-    modal(`<div class="sheet binder" role="dialog" aria-modal="true" aria-label="Interview stories"><div class="ed-h"><b>🎤 Your interview stories</b><span class="sp"></span><button class="btn sm ghost" data-close>Close</button></div><div class="bbody"><p class="dim">"Tell me about something you built." Each ticket you resolve unlocks a one-line story. Say it out loud, then add a number (e.g. "1.7 GB → 279 MB").</p>${done.length ? done.map((t) => `<h3>${t.id} · ${esc(t.title)}</h3><blockquote>${esc(t.interview)}</blockquote>`).join("") : `<p>Resolve your first ticket to unlock a story.</p>`}${done.length < T.length ? `<p class="dim">${T.length - done.length} more to unlock.</p>` : `<p><b>🏆 All of them. You can now walk an interviewer through a complete delivery pipeline.</b></p>`}</div></div>`);
+    modal(`<div class="sheet binder" role="dialog" aria-modal="true" aria-label="Interview stories"><div class="ed-h"><b>🎤 Your interview stories</b><span class="sp"></span><button class="btn sm ghost" data-close>Close</button></div><div class="bbody"><p class="dim">"Tell me about something you built." Each ticket you resolve unlocks a one-line story. Say it out loud, then add a number (e.g. "2.79 GB → 75.8 MB").</p>${done.length ? done.map((t) => `<h3>${t.id} · ${esc(t.title)}</h3><blockquote>${esc(t.interview)}</blockquote>`).join("") : `<p>Resolve your first ticket to unlock a story.</p>`}${done.length < T.length ? `<p class="dim">${T.length - done.length} more to unlock.</p>` : `<p><b>🏆 All of them. You can now walk an interviewer through a complete delivery pipeline.</b></p>`}</div></div>`);
   }
   function modal(html) { const m = $("#modal"); m.hidden = false; m.innerHTML = html; $$("[data-close]", m).forEach((b) => (b.onclick = () => { m.hidden = true; })); m.onclick = (e) => { if (e.target === m) m.hidden = true; }; }
 
@@ -596,7 +685,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
       coachMem: {},
       tabs: (Array.isArray(W.tabs) ? W.tabs : []).filter((t) => typeof t === "string").slice(0, 8),
       active: typeof W.active === "string" ? W.active : null,
-      url: /^https?:\/\//.test(str(W.url)) ? str(W.url).slice(0, 300) : "http://localhost:3000",
+      url: /^https?:\/\//.test(str(W.url)) ? str(W.url).slice(0, 300) : HOME_URL,
       open: Object.fromEntries(Object.entries(W.open && typeof W.open === "object" ? W.open : {}).filter(([k]) => typeof k === "string").map(([k, v]) => [k, !!v])),
       at: Number(W.at) || 0,
       from: ["mine", "team", "fresh"].includes(W.from) ? W.from : "team",
@@ -630,7 +719,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
         <p class="dim">Loading <b>merges</b>: you never lose ticks, and for each ticket the most recently worked-on version wins.</p>
       </div></div>`);
     $$("[data-cp]").forEach((b) => (b.onclick = async () => { const el = $("#" + b.dataset.cp); try { await navigator.clipboard.writeText(el.value); } catch { el.select(); document.execCommand("copy"); } flash("Copied. Open it on your other device."); }));
-    $("#dl").onclick = async () => { const code = await exportCode("all"); const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([code], { type: "text/plain" })); a.download = `launch-desk-save-${new Date().toISOString().slice(0, 10)}.txt`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
+    $("#dl").onclick = async () => { const code = await exportCode("all"); const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([code], { type: "text/plain" })); a.download = `launch-desk-${TR}-save-${new Date().toISOString().slice(0, 10)}.txt`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
     $("#upf").onchange = async (e) => { const f = e.target.files[0]; if (!f) return; const r = await importCode(await f.text()); if (r === -1) return flash("That file isn't a Launch Desk save.", true); $("#modal").hidden = true; for (const k of Object.keys(worlds)) if (!savedRaw[k]) delete worlds[k]; render(); flash(syncMsg(r)); };
     $("#sld").onclick = async () => { const r = await importCode($("#si").value); if (r === -1) return flash("That doesn't look like a Launch Desk sync link or code.", true); $("#modal").hidden = true; render(); flash(syncMsg(r)); };
     const gc = $("#gcon"); if (gc) gc.onclick = async () => { const tok = $("#gtok").value.trim(); if (!/^(ghp_|github_pat_|gho_)/.test(tok)) return flash("That doesn't look like a GitHub token.", true); ls.set(GIST_KEY, JSON.stringify({ token: tok })); const r = await gistSync(true); if (r) { $("#modal").hidden = true; render(); flash(r); } };
@@ -648,16 +737,16 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
         const list = await fetch("https://api.github.com/gists?per_page=100", { headers: H });
         if (list.status === 401) throw new Error("GitHub said the token is invalid (401).");
         if (!list.ok) throw new Error(`GitHub error ${list.status}`);
-        const found = (await list.json()).find((x) => x.description === "Launch Desk save" && x.files && x.files["launch-desk-save.txt"]);
+        const found = (await list.json()).find((x) => x.description === "Launch Desk save" && x.files);
         if (found) g.id = found.id;
       }
       let merged = { added: 0, worldsIn: 0 };
       if (g.id) {
         const r = await fetch(`https://api.github.com/gists/${g.id}`, { headers: H });
-        if (r.ok) { const j = await r.json(); const f = j.files["launch-desk-save.txt"]; let txt = f && f.content; if (f && f.truncated && f.raw_url) txt = await (await fetch(f.raw_url)).text(); if (txt) { const m2 = await importCode(txt); if (m2 !== -1) merged = m2; } } else if (r.status === 404) g.id = null;
+        if (r.ok) { const j = await r.json(); const f = j.files[GFILE]; let txt = f && f.content; if (f && f.truncated && f.raw_url) txt = await (await fetch(f.raw_url)).text(); if (txt) { const m2 = await importCode(txt); if (m2 !== -1) merged = m2; } } else if (r.status === 404) g.id = null;
       }
       const code = await exportCode("all");
-      const body = JSON.stringify({ description: "Launch Desk save", files: { "launch-desk-save.txt": { content: code } }, ...(g.id ? {} : { public: false }) });
+      const body = JSON.stringify({ description: "Launch Desk save", files: { [GFILE]: { content: code } }, ...(g.id ? {} : { public: false }) });
       const w = await fetch(g.id ? `https://api.github.com/gists/${g.id}` : "https://api.github.com/gists", { method: g.id ? "PATCH" : "POST", headers: { ...H, "Content-Type": "application/json" }, body });
       if (!w.ok) throw new Error(w.status === 404 || w.status === 403 ? "The token can't write gists. Make sure it has the gist scope." : `GitHub error ${w.status}`);
       const wj = await w.json(); g.id = wj.id; g.last = Date.now(); ls.set(GIST_KEY, JSON.stringify(g));
@@ -682,7 +771,7 @@ Health Status: Healthy`)}\n<span class="g">✓ LD-405 resolved · +250 XP</span>
   window.addEventListener("hashchange", syncFromHash);
   window.addEventListener("resize", () => { const g = $(".grid"); if (g) g.dataset.pane = pane; });
 
-  OD.game = { render, progress: () => P, exportCode, importCode, world: (id) => world(byId[id]).s, exec: (l) => exec(l), reset: () => { P = blank(); save(); for (const k of Object.keys(worlds)) delete worlds[k]; for (const k of ls.keys()) if (k.startsWith("launchdesk.w.")) ls.del(k); render(); }, flush: async () => { for (const id of Object.keys(worlds)) { clearTimeout(saveTimers[id]); const W = worlds[id]; W.at = W.at || Date.now(); const raw = JSON.stringify(W); savedRaw[id] = raw; ls.set(WKEY(id), await zip(raw)); } } };
+  OD.game = { render, progress: () => P, exportCode, importCode, world: (id) => world(byId[id]).s, exec: (l) => exec(l), reset: () => { P = blank(); save(); for (const k of Object.keys(worlds)) delete worlds[k]; for (const k of ls.keys()) if (k.startsWith(WPRE)) ls.del(k); render(); }, flush: async () => { for (const id of Object.keys(worlds)) { clearTimeout(saveTimers[id]); const W = worlds[id]; W.at = W.at || Date.now(); const raw = JSON.stringify(W); savedRaw[id] = raw; ls.set(WKEY(id), await zip(raw)); } } };
   (async () => {
     // Don't run inside someone else's page (a frame could trick clicks or read nothing but still confuse you).
     if (window.top !== window.self) { app.innerHTML = `<p class="loading">Launch Desk can't run inside another page. <a href="${esc(location.href)}" target="_top" rel="noopener">Open it directly</a>.</p>`; return; }
