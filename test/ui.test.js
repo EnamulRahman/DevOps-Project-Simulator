@@ -1,14 +1,14 @@
 // Plays every ticket of both portals through the real UI: pick the portal, reveal the answer, use its
 // ▶ / "Put in file" buttons (typing yes when Terraform asks), then Resolve. Also checks the GitHub tab.
-// Serve the folder on :8765 first (python3 -m http.server 8765).
+// Runs on its own (test/serve.js); set LD_URL to test a served copy instead.
 const { chromium } = require("playwright");
-const URL = process.env.LD_URL || "http://localhost:8765/";
+const { serve, URL } = require("./serve.js");
 const only = process.argv.find((a) => /^(ECS|EKS)-/.test(a));
 const tracks = process.argv.includes("ecs") ? ["ecs"] : process.argv.includes("eks") ? ["eks"] : ["ecs", "eks"];
 (async () => {
   const b = await chromium.launch(); let fail = 0;
   for (const track of tracks) {
-    const c = await b.newContext({ viewport: { width: 1440, height: 900 } }); const p = await c.newPage();
+    const c = await b.newContext({ viewport: { width: 1440, height: 900 } }); await serve(c); const p = await c.newPage();
     const errs = []; p.on("pageerror", (e) => errs.push(e.message)); p.on("dialog", (d) => d.accept());
     await p.goto(URL); await p.click(`.portal[data-track=${track}]`); await p.waitForSelector("#start button"); await p.click("#start button"); await p.waitForSelector("#cmd");
     const title = await p.locator(".logo small").innerText(); if (!title.includes(track.toUpperCase())) { console.log(`✗ header says ${title}`); fail++; }
