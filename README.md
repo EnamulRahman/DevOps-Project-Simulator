@@ -35,6 +35,15 @@ Everything runs in your browser. There are no real servers, no AWS account, no b
 | 4 · Automation | Senior DevOps Engineer | Makefile + cost check · pre-commit + CI |
 | 5 · Teardown | DevOps Lead | Delete in the safe order, prove nothing's left, write the README |
 
+**⌨ A real VS Code editor.** The editor is Monaco, the editor inside VS Code, with the Dark+ colours and the **Material Icon Theme** (Dockerfiles get the Docker icon, `.github/workflows` its own folder, and so on). Like VS Code with the Docker, HashiCorp Terraform, GitHub Actions and Kubernetes extensions installed, it gives you:
+
+- **Suggestions and autocomplete** as you type: Dockerfile instructions, base images and `--from=` stage names; Terraform blocks, resource types, arguments, `var.`/`local.`/`module.`/resource references and your local modules' inputs and outputs; workflow keys, actions and their inputs, `${{ secrets. }}` from your repo; Kubernetes manifest snippets and keys.
+- **Red squiggles** for mistakes (Terraform syntax, YAML errors, Dockerfile typos), counted in the status bar (⊗ errors ⚠ warnings; click to jump).
+- **Format Document** (Shift+Alt+F; `terraform fmt` for .tf), find/replace (Ctrl+F/Ctrl+H), the command palette (F1), multi-cursor, bracket colours, sticky scroll, minimap and undo across terminal changes.
+- **Ctrl+P** to open any file by name, and a VS Code status bar (Ln/Col, spaces, encoding, language).
+
+On phones the simple editor is used, since Monaco is hard to type in on a touch keyboard. The **⌨ VS Code editor / ✎ Simple editor** button in the status bar switches between them on any device.
+
 **🐙 The GitHub tab** (open it from the editor's tab bar) is a small GitHub: browse the repo's code, commits and pull requests, set **Actions secrets**, press **Run workflow** on any `workflow_dispatch` workflow, and watch runs → jobs → steps with logs you can expand, as on github.com.
 
 **Your work carries forward, like a real job.** When you resolve a ticket, the next one starts from *your* files, git history, laptop and (simulated) cloud. If you jump ahead (tick **Unlock every ticket**) or get stuck, a ticket can start from the team's reference version of everything before it instead. The banner above "Done when" lets you switch.
@@ -103,14 +112,15 @@ When you change any CSS or JS, bump the `?v=` number on the links in `index.html
 ```bash
 node test/engine.test.js      # both portals: every ticket starts unsolved, its reference solution passes, and the final repo equals the real one (-v for output)
 node test/wrong.test.js       # tempting-but-wrong fixes are rejected
-LD_URL=file://$PWD/index.html node test/ui.test.js     # plays all 23 tickets + the GitHub tab through the real UI (Playwright)
-LD_URL=file://$PWD/index.html node test/sync.test.js   # two browsers sync both ways; each portal keeps its own progress
+node test/ui.test.js          # plays all 23 tickets + the GitHub tab through the real UI (Playwright)
+node test/sync.test.js        # two browsers sync both ways; each portal keeps its own progress
+node test/editor.test.js      # the VS Code editor: icons, suggestions per file type, squiggles, Ctrl+P, saving
 node test/coach.test.js       # the built-in coach explains and nudges without leaking solutions
 node test/flex.test.js        # reasonable variations (other ports, names, file names) are accepted
 node test/carry.test.js       # the whole project as one continuous world (each ticket starts from your previous one)
 ```
 
-The Playwright tests can also use a served folder: run `python3 -m http.server 8765` and leave `LD_URL` unset.
+The Playwright tests need no server: `test/serve.js` serves this folder to the browser at `http://launchdesk.test/`. To test a deployed copy instead, set `LD_URL` (e.g. `LD_URL=https://…/index.html`).
 
 ## Project layout
 
@@ -132,8 +142,10 @@ js/tickets.js       ticket framework shared by both portals (grader helpers, wor
 js/tickets-ecs.js   ECS portal tickets: briefings, hints, nudges, graders, debriefs, interview lines
 js/tickets-eks.js   EKS portal tickets
 js/coach.js         Ask Maya: built-in coach (errors, words, nudges) and optional AI mode
+js/editor.js        the VS Code editor: Monaco, Material icons, suggestions, hovers, squiggles, formatting
 js/game.js          UI: portal picker, desk, VS Code mock, Memos preview, GitHub tab, terminal, grading, saving, sync
-vendor/             js-yaml and qrcode-generator (MIT)
+vendor/             js-yaml, qrcode-generator, Monaco Editor 0.52.2 and a Material Icon Theme subset (all MIT)
+tools/              build-material-icons.js (rebuilds vendor/material-icons.js from the icon theme package)
 ```
 
 ## Adding a ticket

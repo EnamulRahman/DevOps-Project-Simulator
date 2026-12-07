@@ -57,7 +57,7 @@
   // When the page is closing or reloading there's no time for async compression: write any
   // unsaved workspace straight away (uncompressed), so nothing you just did is lost.
   const saveNow = (id) => { const W = worlds[id]; if (!W) return; clearTimeout(saveTimers[id]); delete saveTimers[id]; const raw = JSON.stringify(W); savedRaw[id] = raw; ls.set(WKEY(id), "J" + b64u.enc(new TextEncoder().encode(raw))); };
-  window.addEventListener("pagehide", () => { const ta = document.querySelector("#ta"); if (ta && cur) { const W = worlds[cur.id]; if (W && W.active && !SPECIAL(W.active) && OD.fs.read(W.s, W.active) !== ta.value) { OD.fs.write(W.s, W.active, ta.value); saveTimers[cur.id] = saveTimers[cur.id] || 1; } } for (const id of Object.keys(saveTimers)) saveNow(id); });
+  window.addEventListener("pagehide", () => { if (OD.ed) OD.ed.flush(); const ta = document.querySelector("#ta"); if (ta && cur) { const W = worlds[cur.id]; if (W && W.active && !SPECIAL(W.active) && OD.fs.read(W.s, W.active) !== ta.value) { OD.fs.write(W.s, W.active, ta.value); saveTimers[cur.id] = saveTimers[cur.id] || 1; } } for (const id of Object.keys(saveTimers)) saveNow(id); });
   async function loadSaved() { for (const k of ls.keys()) if (k.startsWith(WPRE)) { try { savedRaw[k.slice(WPRE.length)] = await unzip(ls.get(k)); } catch { /* ignore broken */ } } }
 
   // ------------------------------------------------------------------ rendering helpers
@@ -321,12 +321,12 @@ Service ready.`;
     const tree = (dir, depth) => FS.list(s, dir).filter((n) => !EXCLUDE(`${dir}/${n}`)).sort((a, b) => (FS.isDir(s, `${dir}/${b}`) - FS.isDir(s, `${dir}/${a}`)) || a.localeCompare(b)).map((n) => {
       const p = `${dir}/${n}`, rel = OD.rel(p), d = FS.isDir(s, p);
       const deco = d ? (Object.keys(gitDeco).some((k) => k.startsWith(rel + "/")) ? "dirty" : "") : gitDeco[rel] || "";
-      if (d) { const open = W.open[rel]; return `<div class="ex-row dir ${deco}" data-dir="${esc(rel)}" style="padding-left:${6 + depth * 12}px"><span class="tw">${open ? "▾" : "▸"}</span>📁 ${esc(n)}</div>${open ? tree(p, depth + 1) : ""}`; }
-      return `<div class="ex-row file ${W.active === p ? "on" : ""} g-${deco}" data-file="${esc(p)}" style="padding-left:${18 + depth * 12}px">${icon(n)} <span class="fn">${esc(n)}</span>${deco ? `<span class="gd">${deco}</span>` : ""}<button class="xdel" data-del="${esc(p)}" title="Delete">🗑</button></div>`;
+      if (d) { const open = W.open[rel]; return `<div class="ex-row dir ${deco}" data-dir="${esc(rel)}" style="padding-left:${6 + depth * 12}px"><span class="tw">${open ? "▾" : "▸"}</span>${OD.folderIcon(rel, open)}<span class="fn">${esc(n)}</span></div>${open ? tree(p, depth + 1) : ""}`; }
+      return `<div class="ex-row file ${W.active === p ? "on" : ""} g-${deco}" data-file="${esc(p)}" style="padding-left:${18 + depth * 12}px">${OD.fileIcon(rel)}<span class="fn">${esc(n)}</span>${deco ? `<span class="gd">${deco}</span>` : ""}<button class="xdel" data-del="${esc(p)}" title="Delete">🗑</button></div>`;
     }).join("");
     $("#explorer").innerHTML = `<div class="ex-h"><span>EXPLORER</span><span class="sp"></span><button class="mini" id="nf" title="New file">＋📄</button><button class="mini" id="nd" title="New folder">＋📁</button><button class="mini" id="excl" title="Collapse all">⊟</button></div><div class="ex-tree">${tree(OD.ROOT, 0)}</div><select id="exsel" class="exsel" aria-label="Open a file"><option value="">📂 Open a file…</option>${FS.walk(s, OD.ROOT).filter((p) => !EXCLUDE(p)).map((p) => `<option value="${esc(p)}" ${W.active === p ? "selected" : ""}>${esc(OD.rel(p))}</option>`).join("")}</select>`;
     $$("#explorer [data-dir]").forEach((x) => (x.onclick = () => { const k = x.dataset.dir; W.open[k] = !W.open[k]; explorer(); }));
-    $$("#explorer [data-file]").forEach((x) => (x.onclick = (e) => { if (e.target.dataset.del) return; openFile(x.dataset.file); }));
+    $$("#explorer [data-file]").forEach((x) => (x.onclick = (e) => { if (e.target.dataset.del) return; openFile(x.dataset.file, true); }));
     $$("#explorer [data-del]").forEach((x) => (x.onclick = () => { const p = x.dataset.del; if (!confirm(`Delete ${OD.rel(p)}?`)) return; FS.rm(s, p); W.tabs = W.tabs.filter((tb) => tb !== p); if (W.active === p) W.active = W.tabs[0] || null; afterChange(); editorTabs(); }));
     $("#exsel").onchange = (e) => e.target.value && openFile(e.target.value);
     $("#nf").onclick = () => { const n = prompt(`New file (path inside ~/${OD.REPO}), e.g. ${TR === "ecs" ? "Dockerfile or infra/main.tf" : "terraform/vpc.tf or k8s/memos.yaml"}:`); if (!n) return; const p = FS.norm(s, n.trim(), OD.ROOT); if (!p.startsWith(OD.ROOT + "/")) return flash("Keep it inside the project folder.", true); if (!FS.isFile(s, p)) FS.write(s, p, ""); let d = FS.parent(p); while (d.startsWith(OD.ROOT + "/")) { W.open[OD.rel(d)] = true; d = FS.parent(d); } openFile(p); afterChange(); };
@@ -334,34 +334,79 @@ Service ready.`;
     $("#excl").onclick = () => { W.open = {}; explorer(); };
     vstatus();
   }
-  const icon = (n) => (/^Dockerfile/.test(n) ? "🐳" : /\.tf$/.test(n) ? "🟪" : /\.ya?ml$/.test(n) ? "📘" : /\.json$/.test(n) ? "🟨" : /\.tsx?$/.test(n) ? "🟦" : /\.md$/.test(n) ? "📝" : /^\./.test(n) ? "⚙️" : /\.css$/.test(n) ? "🎨" : "📄");
+  let caret = null, wantFocus = false; // where the cursor is in the open file; focus the editor on the next render
   function vstatus() {
     const W = world(cur), s = W.s, el = $("#vstatus"); if (!el) return;
     const st = (() => { try { return OD.gitStatus(s); } catch { return null; } })();
     const changes = st ? st.staged.length + st.unstaged.length + st.untracked.length : 0;
-    el.innerHTML = `<span>⎇ ${esc(s.git.branch)}${changes ? ` · ${changes} change${changes > 1 ? "s" : ""}` : " ✓"}</span><span class="sp"></span><span id="savest">${W.active && !SPECIAL(W.active) ? `${esc(lang(W.active))} · auto-saved` : ""}</span>`;
+    const file = W.active && !SPECIAL(W.active), vsc = OD.ed && OD.ed.active(), pr = vsc && file ? OD.ed.problemCount() : null;
+    el.innerHTML = `<span title="Branch${changes ? " · uncommitted changes" : ""}">⎇ ${esc(s.git.branch)}${changes ? ` · ${changes} change${changes > 1 ? "s" : ""}` : " ✓"}</span>${pr ? `<button class="sb" id="sbprob" title="Problems in this file (click: go to the next one)">⊗ ${pr.e} ⚠ ${pr.w}</button>` : ""}<span class="sp"></span>${file ? `${caret && vsc ? `<span>Ln ${caret.ln}, Col ${caret.col}${caret.sel ? ` (${caret.sel} selected)` : ""}</span>` : ""}<span class="sbx">Spaces: 2</span><span class="sbx">UTF-8</span><span class="sbx">LF</span><span>{ } ${esc(OD.langName(W.active))}</span><span id="savest" class="sbx">✓ auto-saved</span>` : ""}<button class="sb" id="sbed" title="${vsc ? "VS Code editor (Monaco): suggestions, snippets, squiggles. Click to switch to the simple editor." : "Simple editor. Click to switch to the VS Code editor (suggestions, autocomplete, squiggles)."}">${vsc ? "⌨ VS Code editor" : "✎ Simple editor"}</button>`;
+    const sp = $("#sbprob"); if (sp) sp.onclick = () => OD.ed.run("editor.action.marker.next");
+    $("#sbed").onclick = () => { if (OD.ed.active()) { OD.ed.flush(); OD.ed.setPref("simple"); } else { OD.ed.setPref("vscode"); if (!OD.ed.ready) flash("Loading the VS Code editor…"); } renderEditor(); };
   }
-
   // ------------------------------------------------------------------ editor + preview
   const lang = (p) => { const n = FS.base(String(p)); return /^Dockerfile/.test(n) ? "Dockerfile" : /\.tf$|\.tfvars$|\.hcl$/.test(n) ? "HCL" : /\.ya?ml$/.test(n) ? "YAML" : /\.json$/.test(n) ? "JSON" : /\.(tsx?|m?js)$/.test(n) ? "TypeScript" : /\.md$/.test(n) ? "Markdown" : /\.tpl$/.test(n) ? "Helm" : "Plain Text"; };
-  function openFile(p) { const W = world(cur); if (!W.tabs.includes(p)) W.tabs.push(p); if (W.tabs.length > 8) W.tabs.splice(0, W.tabs.length - 8); W.active = p; let d = FS.parent(p); while (d.startsWith(OD.ROOT + "/")) { W.open[OD.rel(d)] = true; d = FS.parent(d); } saveWorld(cur.id); editorTabs(); explorer(); if (!isWide() && pane !== "code") setPane("code"); }
+  function openFile(p, focus) { const W = world(cur); wantFocus = !!focus; if (!W.tabs.includes(p)) W.tabs.push(p); if (W.tabs.length > 8) W.tabs.splice(0, W.tabs.length - 8); W.active = p; let d = FS.parent(p); while (d.startsWith(OD.ROOT + "/")) { W.open[OD.rel(d)] = true; d = FS.parent(d); } saveWorld(cur.id); editorTabs(); explorer(); if (!isWide() && pane !== "code") setPane("code"); }
+  // Ctrl+P: VS Code's "Go to File" (type part of a name, Enter opens it)
+  function quickOpen() {
+    const W = world(cur), s = W.s, vs = $("#vscode"); if (!vs || !cur) return;
+    const old = $(".qo"); if (old) { old.querySelector("input").focus(); return; }
+    const files = FS.walk(s, OD.ROOT).filter((p) => !EXCLUDE(p)).map((p) => OD.rel(p));
+    const box = document.createElement("div"); box.className = "qo";
+    box.innerHTML = `<input id="qoi" placeholder="Search files by name" spellcheck="false" autocomplete="off" aria-label="Go to file"><div class="qol" id="qol" role="listbox"></div>`;
+    vs.appendChild(box);
+    const inp = $("#qoi"), list = $("#qol"); let sel = 0, hits = [];
+    const score = (q, f) => { if (!q) return 1; const lf = f.toLowerCase(), b = lf.split("/").pop(); if (b.startsWith(q)) return 100 - b.length; if (b.includes(q)) return 80 - b.length; let i = 0; for (const c of lf) if (c === q[i]) i++; return i === q.length ? 40 - f.length / 10 : 0; };
+    const paint = () => {
+      const q = inp.value.trim().toLowerCase().replace(/\s+/g, "");
+      hits = files.map((f) => [score(q, f), f]).filter((x) => x[0] > 0).sort((a, b) => b[0] - a[0]).slice(0, 12).map((x) => x[1]);
+      sel = Math.min(sel, Math.max(0, hits.length - 1));
+      list.innerHTML = hits.map((f, i) => `<div class="qoi ${i === sel ? "on" : ""}" data-f="${esc(f)}" role="option">${OD.fileIcon(f)}<b>${esc(f.split("/").pop())}</b><span class="dim">${esc(f.split("/").slice(0, -1).join("/"))}</span></div>`).join("") || `<div class="qoi dim">No matching files</div>`;
+      $$(".qoi[data-f]").forEach((x) => (x.onmousedown = (e) => { e.preventDefault(); go(x.dataset.f); }));
+    };
+    const close = () => { box.remove(); };
+    const go = (f) => { close(); openFile(`${OD.ROOT}/${f}`, true); };
+    inp.oninput = () => { sel = 0; paint(); };
+    inp.onkeydown = (e) => { if (e.key === "ArrowDown") { e.preventDefault(); sel = Math.min(hits.length - 1, sel + 1); paint(); } else if (e.key === "ArrowUp") { e.preventDefault(); sel = Math.max(0, sel - 1); paint(); } else if (e.key === "Enter") { e.preventDefault(); if (hits[sel]) go(hits[sel]); } else if (e.key === "Escape") { e.preventDefault(); close(); } };
+    inp.onblur = () => setTimeout(close, 120);
+    paint(); inp.focus();
+  }
   function openGitHub(view) { const W = world(cur); W.gh = W.gh || {}; if (view) W.gh.view = view; if (!W.tabs.includes("github")) W.tabs.push("github"); W.active = "github"; saveWorld(cur.id); editorTabs(); if (!isWide() && pane !== "code") setPane("code"); }
   function openPreview(url) { const W = world(cur); if (url) W.url = /^[a-z]+:\/\//.test(url) ? url : "http://" + url; if (!W.tabs.includes("preview")) W.tabs.push("preview"); W.active = "preview"; saveWorld(cur.id); editorTabs(); if (!isWide() && pane !== "code") setPane("code"); }
   function editorTabs() {
     const W = world(cur), s = W.s;
     W.tabs = W.tabs.filter((p) => SPECIAL(p) || FS.isFile(s, p));
     if (W.active && !SPECIAL(W.active) && !FS.isFile(s, W.active)) W.active = W.tabs[0] || null;
-    $("#etabs").innerHTML = W.tabs.map((p) => `<button class="etab ${W.active === p ? "on" : ""}" data-tab="${esc(p)}" title="${esc(p === "preview" ? W.url : p === "github" ? "github.com/" + OD.ORG + "/" + OD.REPO : OD.rel(p))}">${p === "preview" ? "🌐 Preview" : p === "github" ? "🐙 GitHub" : `${icon(FS.base(p))} ${esc(FS.base(p))}`}<span class="x" data-close="${esc(p)}">×</span></button>`).join("") + (W.tabs.includes("preview") ? "" : `<button class="etab add" data-tab="preview" title="Open the browser preview">🌐 Preview</button>`) + (W.tabs.includes("github") ? "" : `<button class="etab add" data-tab="github" title="Open your repo on (simulated) GitHub: code, commits, Actions runs, secrets">🐙 GitHub</button>`);
+    $("#etabs").innerHTML = W.tabs.map((p) => `<button class="etab ${W.active === p ? "on" : ""}" data-tab="${esc(p)}" title="${esc(p === "preview" ? W.url : p === "github" ? "github.com/" + OD.ORG + "/" + OD.REPO : OD.rel(p))}">${p === "preview" ? "🌐 Preview" : p === "github" ? "🐙 GitHub" : `${OD.fileIcon(OD.rel(p))}${esc(FS.base(p))}`}<span class="x" data-close="${esc(p)}">×</span></button>`).join("") + (W.tabs.includes("preview") ? "" : `<button class="etab add" data-tab="preview" title="Open the browser preview">🌐 Preview</button>`) + (W.tabs.includes("github") ? "" : `<button class="etab add" data-tab="github" title="Open your repo on (simulated) GitHub: code, commits, Actions runs, secrets">🐙 GitHub</button>`);
     $$("#etabs [data-tab]").forEach((b) => (b.onclick = (e) => { if (e.target.dataset.close) { W.tabs = W.tabs.filter((x) => x !== e.target.dataset.close); if (W.active === e.target.dataset.close) W.active = W.tabs[W.tabs.length - 1] || null; saveWorld(cur.id); editorTabs(); explorer(); return; } if (b.dataset.tab === "preview") openPreview(); else if (b.dataset.tab === "github") openGitHub(); else { W.active = b.dataset.tab; editorTabs(); explorer(); } }));
     renderEditor();
   }
   function renderEditor() {
     const W = world(cur), s = W.s, ep = $("#epane"); if (!ep) return;
+    if (!W.active || SPECIAL(W.active)) { if (OD.ed) OD.ed.detach(); caret = null; }
     if (!W.active) { ep.innerHTML = `<div class="welcome"><h3>👋 Nothing open</h3><p>Click a file in the Explorer, or type <code>code Dockerfile</code> in the terminal to create/open one.</p><p>Open the <b>🌐 Preview</b> tab to see the app in a browser.</p><p class="dim">Files save automatically as you type.</p></div>`; vstatus(); return; }
     if (W.active === "preview") return renderPreview();
     if (W.active === "github") return renderGitHub();
-    const p = W.active, content = FS.read(s, p) ?? "", L = lang(p);
-    ep.innerHTML = `<div class="crumbs">${esc(OD.rel(p)).split("/").join(" › ")}</div><div class="code"><div class="gutter" id="gut"></div><div class="cwrap"><pre class="hl" id="hl" aria-hidden="true"></pre><textarea id="ta" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Editor for ${esc(OD.rel(p))}"></textarea></div></div>`;
+    const p = W.active, L = lang(p);
+    const oldTa = $("#ta"); if (oldTa && oldTa.dataset.path && FS.isFile(s, oldTa.dataset.path) && FS.read(s, oldTa.dataset.path) !== oldTa.value) { FS.write(s, oldTa.dataset.path, oldTa.value); afterChange(true); }
+    const content = FS.read(s, p) ?? "";
+    const crumbs = `<div class="crumbs">${OD.rel(p).split("/").map((x, i, a) => (i === a.length - 1 ? `${OD.fileIcon(OD.rel(p))}${esc(x)}` : esc(x))).join(' <span class="cs">›</span> ')}</div>`;
+    if (OD.ed && OD.ed.wanted() && !OD.ed.ready && !OD.ed.failed) OD.ed.load(() => { const a = document.activeElement; if (!(a && a.id === "ta")) renderEditor(); });
+    if (OD.ed && OD.ed.active()) {
+      ep.innerHTML = `${crumbs}<div class="mhost" id="mhost"></div>`;
+      const focus = wantFocus; wantFocus = false;
+      OD.ed.mount($("#mhost"), {
+        wid: cur.id, s, path: p, value: content, focus,
+        onChange: (v) => { if (FS.read(s, p) === v) return; FS.write(s, p, v); afterChange(true); const ss = $("#savest"); if (ss) ss.textContent = "✓ auto-saved"; },
+        onDirty: () => { const ss = $("#savest"); if (ss) ss.textContent = "● saving…"; },
+        onSave: () => flash("Saved 💾"),
+        onCursor: (ln, col, sel) => { caret = { ln, col, sel }; vstatus(); },
+        onQuickOpen: () => quickOpen(),
+        onTerminal: () => { const c = $("#cmd"); if (c) c.focus(); },
+      });
+      vstatus(); return;
+    }
+    ep.innerHTML = `${crumbs}<div class="code"><div class="gutter" id="gut"></div><div class="cwrap"><pre class="hl" id="hl" aria-hidden="true"></pre><textarea id="ta" data-path="${esc(p)}" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Editor for ${esc(OD.rel(p))}"></textarea></div></div>`;
     const ta = $("#ta"), hl = $("#hl"), gut = $("#gut");
     ta.value = content;
     const paint = () => { hl.innerHTML = highlight(L, ta.value) + "\n"; const n = ta.value.split("\n").length; gut.innerHTML = Array.from({ length: n }, (_, i) => `<span>${i + 1}</span>`).join(""); };
@@ -529,7 +574,7 @@ Service ready.`;
     if (r.editor && r.editor.path) openFile(r.editor.path);
     if (r.editor && r.editor.url) openPreview(r.editor.url);
     afterChange();
-    if (W.active && !SPECIAL(W.active) && document.activeElement !== $("#ta")) { const ta = $("#ta"); if (ta && ta.value !== FS.read(s, W.active)) renderEditor(); }
+    if (W.active && !SPECIAL(W.active)) { if (OD.ed && OD.ed.active() && OD.ed.current()) OD.ed.sync(FS.read(s, W.active) ?? ""); else if (document.activeElement !== $("#ta")) { const ta = $("#ta"); if (ta && ta.value !== FS.read(s, W.active)) renderEditor(); } }
     if (W.active === "preview") renderPreview();
     if (W.active === "github") renderGitHub();
   }
@@ -767,11 +812,14 @@ Service ready.`;
   }
 
   function flash(msg, bad) { const d = document.createElement("div"); d.className = "toast" + (bad ? " bad" : ""); d.textContent = msg; document.body.appendChild(d); setTimeout(() => d.remove(), 3800); }
-  document.addEventListener("keydown", (e) => { const m = $("#modal"); if (e.key === "Escape" && m && !m.hidden) { m.hidden = true; } });
+  document.addEventListener("keydown", (e) => {
+    const m = $("#modal"); if (e.key === "Escape" && m && !m.hidden) { m.hidden = true; }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "p" && $("#vscode")) { e.preventDefault(); quickOpen(); }
+  });
   window.addEventListener("hashchange", syncFromHash);
   window.addEventListener("resize", () => { const g = $(".grid"); if (g) g.dataset.pane = pane; });
 
-  OD.game = { render, progress: () => P, exportCode, importCode, world: (id) => world(byId[id]).s, exec: (l) => exec(l), reset: () => { P = blank(); save(); for (const k of Object.keys(worlds)) delete worlds[k]; for (const k of ls.keys()) if (k.startsWith(WPRE)) ls.del(k); render(); }, flush: async () => { for (const id of Object.keys(worlds)) { clearTimeout(saveTimers[id]); const W = worlds[id]; W.at = W.at || Date.now(); const raw = JSON.stringify(W); savedRaw[id] = raw; ls.set(WKEY(id), await zip(raw)); } } };
+  OD.game = { render, progress: () => P, exportCode, importCode, world: (id) => world(byId[id]).s, exec: (l) => exec(l), reset: () => { P = blank(); save(); for (const k of Object.keys(worlds)) delete worlds[k]; for (const k of ls.keys()) if (k.startsWith(WPRE)) ls.del(k); render(); }, editor: () => (OD.ed && OD.ed.editor()) || null, quickOpen: () => quickOpen(), flush: async () => { if (OD.ed) OD.ed.flush(); for (const id of Object.keys(worlds)) { clearTimeout(saveTimers[id]); const W = worlds[id]; W.at = W.at || Date.now(); const raw = JSON.stringify(W); savedRaw[id] = raw; ls.set(WKEY(id), await zip(raw)); } } };
   (async () => {
     // Don't run inside someone else's page (a frame could trick clicks or read nothing but still confuse you).
     if (window.top !== window.self) { app.innerHTML = `<p class="loading">Launch Desk can't run inside another page. <a href="${esc(location.href)}" target="_top" rel="noopener">Open it directly</a>.</p>`; return; }
